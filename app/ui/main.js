@@ -57,6 +57,35 @@ function getEffectiveServerUrl() {
     }
 }
 
+function getSavedAutoConnectTarget() {
+    try {
+        return normalizeServerUrl(localStorage.getItem(STORAGE_AUTOCONNECT) || '');
+    } catch {
+        return '';
+    }
+}
+
+function buildDirectAppEnterUrl(serverUrl) {
+    return `${serverUrl}/?app_client=1&app_ver=${encodeURIComponent(CLIENT_VERSION)}`;
+}
+
+function injectDnsPrefetch(serverUrl) {
+    try {
+        const origin = new URL(serverUrl).origin;
+        if (!origin || !/^https?:\/\//i.test(origin)) return;
+        let link = document.getElementById('stDnsPrefetch');
+        if (!link) {
+            link = document.createElement('link');
+            link.id = 'stDnsPrefetch';
+            link.rel = 'dns-prefetch';
+            document.head.appendChild(link);
+        }
+        if (link.href !== origin && link.href !== `${origin}/`) {
+            link.href = origin;
+        }
+    } catch {}
+}
+
 function bytesToBase64Url(bytes) {
     let binary = '';
     for (let i = 0; i < bytes.length; i += 1) {
@@ -139,6 +168,8 @@ const offlinePane = document.getElementById('offlinePane');
 const retryConnectBtn = document.getElementById('retryConnectBtn');
 
 let autoTimer = null;
+let directNavWatchdog = null;
+let directNavInFlight = false;
 let pollTimer = null;
 let activeAuthUrl = '';
 let latestDownloadPageUrl = '';
@@ -173,6 +204,46 @@ function stopAutoConnect() {
         clearTimeout(autoTimer);
         autoTimer = null;
     }
+    if (directNavWatchdog) {
+        clearTimeout(directNavWatchdog);
+        directNavWatchdog = null;
+    }
+    if (directNavInFlight) {
+        directNavInFlight = false;
+        try {
+            window.stop();
+        } catch {}
+    }
+}
+
+function startDirectAutoConnect(serverUrl) {
+    stopAutoConnect();
+    stopPolling();
+    injectDnsPrefetch(serverUrl);
+
+    serverUrlInput.value = serverUrl;
+    termServerUrl.textContent = serverUrl;
+    termGatewayState.className = 'val ok';
+    termGatewayState.textContent = 'DIRECT // FAST_BOOT';
+    termCoreState.className = 'val warn';
+    termCoreState.textContent = 'LOADING...';
+    statusDot.className = 'pulse-dot ok';
+    statusTagText.textContent = 'CONNECTING // DIRECT';
+    showOnlyPane(autoConnectPane);
+
+    directNavInFlight = true;
+    directNavWatchdog = setTimeout(() => {
+        directNavWatchdog = null;
+        if (!directNavInFlight) return;
+        directNavInFlight = false;
+        try {
+            window.stop();
+        } catch {}
+        suppressAutoConnect = true;
+        checkServerAndRender();
+    }, 6500);
+
+    window.location.replace(buildDirectAppEnterUrl(serverUrl));
 }
 
 async function checkAppUpdateInBackground(serverUrl) {
@@ -202,6 +273,7 @@ async function checkServerAndRender() {
     stopPolling();
 
     const serverUrl = getEffectiveServerUrl();
+    injectDnsPrefetch(serverUrl);
     serverUrlInput.value = serverUrl;
     termServerUrl.textContent = serverUrl;
     termGatewayState.className = 'val warn';
@@ -234,23 +306,14 @@ async function checkServerAndRender() {
                 termCoreState.textContent = 'STARTING_OR_MAINTENANCE';
             }
 
-            checkAppUpdateInBackground(serverUrl);
-
-            let autoTarget = '';
-            try {
-                autoTarget = localStorage.getItem(STORAGE_AUTOCONNECT) || '';
-            } catch {}
-
+            const autoTarget = getSavedAutoConnectTarget();
             if (!suppressAutoConnect && autoTarget === serverUrl) {
                 showOnlyPane(autoConnectPane);
-                autoTimer = setTimeout(() => {
-                    window.location.replace(
-                        `${serverUrl}/auth/app-enter?app_ver=${encodeURIComponent(CLIENT_VERSION)}`,
-                    );
-                }, 550);
+                window.location.replace(buildDirectAppEnterUrl(serverUrl));
                 return;
             }
 
+            checkAppUpdateInBackground(serverUrl);
             showOnlyPane(readyPane);
             return;
         }
@@ -329,6 +392,7 @@ openUpdateBtn?.addEventListener('click', () => {
 });
 
 toggleSettingsBtn.addEventListener('click', () => {
+    const wasDirect = directNavInFlight;
     stopAutoConnect();
     suppressAutoConnect = true;
     settingsDrawer.hidden = !settingsDrawer.hidden;
@@ -336,6 +400,9 @@ toggleSettingsBtn.addEventListener('click', () => {
     if (!settingsDrawer.hidden) {
         serverUrlInput.value = getEffectiveServerUrl();
         serverUrlInput.focus();
+    }
+    if (wasDirect) {
+        checkServerAndRender();
     }
 });
 
@@ -368,8 +435,13 @@ resetServerBtn.addEventListener('click', () => {
 });
 
 cancelAutoBtn.addEventListener('click', () => {
+    const wasDirect = directNavInFlight;
     stopAutoConnect();
     suppressAutoConnect = true;
+    if (wasDirect) {
+        checkServerAndRender();
+        return;
+    }
     showOnlyPane(readyPane);
 });
 
@@ -382,9 +454,7 @@ directWebviewBtn.addEventListener('click', () => {
     try {
         localStorage.setItem(STORAGE_AUTOCONNECT, serverUrl);
     } catch {}
-    window.location.replace(
-        `${serverUrl}/auth/app-enter?app_ver=${encodeURIComponent(CLIENT_VERSION)}`,
-    );
+    window.location.replace(buildDirectAppEnterUrl(serverUrl));
 });
 
 reopenBrowserBtn.addEventListener('click', () => {
@@ -418,4 +488,19 @@ if (bootParams.get('settings') === '1') {
     toggleSettingsBtn.classList.add('active');
 }
 
-checkServerAndRender();
+window.addEventListener('pagehide', () => {
+    if (directNavWatchdog) {
+        clearTimeout(directNavWatchdog);
+        directNavWatchdog = null;
+    }
+    directNavInFlight = false;
+});
+
+const initialServerUrl = getEffectiveServerUrl();
+injectDnsPrefetch(initialServerUrl);
+const savedAutoTarget = getSavedAutoConnectTarget();
+if (!suppressAutoConnect && savedAutoTarget && savedAutoTarget === initialServerUrl && navigator.onLine !== false) {
+    startDirectAutoConnect(initialServerUrl);
+} else {
+    checkServerAndRender();
+}

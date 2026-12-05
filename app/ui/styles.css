@@ -44,16 +44,23 @@ body {
 
 .glow-orb {
   position: fixed;
-  width: 440px;
-  height: 440px;
+  width: 680px;
+  height: 680px;
   border-radius: 50%;
-  filter: blur(110px);
-  opacity: 0.22;
+  opacity: 0.24;
   pointer-events: none;
   z-index: 0;
 }
-.glow-orb.left { top: -160px; left: -100px; background: var(--cyan); }
-.glow-orb.right { bottom: -180px; right: -100px; background: var(--discord); }
+.glow-orb.left {
+  top: -260px;
+  left: -200px;
+  background: radial-gradient(circle, var(--cyan) 0%, rgba(0, 240, 255, 0.22) 34%, transparent 70%);
+}
+.glow-orb.right {
+  bottom: -280px;
+  right: -200px;
+  background: radial-gradient(circle, var(--discord) 0%, rgba(88, 101, 242, 0.22) 34%, transparent 70%);
+}
 
 .scanline {
   position: fixed;

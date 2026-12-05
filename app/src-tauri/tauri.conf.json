@@ -18,6 +18,7 @@
         "minHeight": 560,
         "resizable": true,
         "center": true,
+        "backgroundColor": "#04070d",
         "dragDropEnabled": false
       }
     ],
