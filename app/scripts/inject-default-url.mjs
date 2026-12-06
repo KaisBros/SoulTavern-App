@@ -21,7 +21,7 @@ try {
     }
 } catch {}
 
-let clientVersion = '1.0.4';
+let clientVersion = '1.0.5';
 try {
     if (fs.existsSync(pkgJsonPath)) {
         const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
