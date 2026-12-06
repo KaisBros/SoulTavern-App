@@ -4,8 +4,17 @@ const STORAGE_AUTOCONNECT = 'st_tauri_autoconnect_v1';
 const DEFAULT_SERVER_URL = normalizeServerUrl(
     window.__ST_DEFAULT_SERVER_URL__ || 'http://localhost:3000',
 );
+const FALLBACK_SERVER_URLS = Array.from(
+    new Set(
+        (Array.isArray(window.__ST_FALLBACK_SERVER_URLS__)
+            ? window.__ST_FALLBACK_SERVER_URLS__
+            : String(window.__ST_FALLBACK_SERVER_URLS__ || '').split(/[\s,;]+/))
+            .map(normalizeServerUrl)
+            .filter((u) => u && u !== DEFAULT_SERVER_URL),
+    ),
+);
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.0').trim() || '1.0.0';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.3').trim() || '1.0.3';
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
@@ -55,6 +64,21 @@ function getEffectiveServerUrl() {
     } catch {
         return DEFAULT_SERVER_URL;
     }
+}
+
+let activeServerUrl = '';
+
+function getActiveServerUrl() {
+    return activeServerUrl || getEffectiveServerUrl();
+}
+
+function getCandidateServerUrls() {
+    const primary = getEffectiveServerUrl();
+    const list = [primary, ...FALLBACK_SERVER_URLS];
+    if (DEFAULT_SERVER_URL && !list.includes(DEFAULT_SERVER_URL)) {
+        list.push(DEFAULT_SERVER_URL);
+    }
+    return Array.from(new Set(list.filter(Boolean)));
 }
 
 function getSavedAutoConnectTarget() {
@@ -152,8 +176,12 @@ const alertTitle = document.getElementById('alertTitle');
 const alertBody = document.getElementById('alertBody');
 const settingsDrawer = document.getElementById('settingsDrawer');
 const serverUrlInput = document.getElementById('serverUrlInput');
+const serverDrawerHint = document.getElementById('serverDrawerHint');
 const saveServerBtn = document.getElementById('saveServerBtn');
 const resetServerBtn = document.getElementById('resetServerBtn');
+if (serverDrawerHint && FALLBACK_SERVER_URLS.length > 0) {
+    serverDrawerHint.textContent = `Máy chủ dự phòng tự động: ${FALLBACK_SERVER_URLS.join(', ')} (tự chuyển khi tên miền chính gián đoạn).`;
+}
 
 const autoConnectPane = document.getElementById('autoConnectPane');
 const cancelAutoBtn = document.getElementById('cancelAutoBtn');
@@ -240,10 +268,23 @@ function startDirectAutoConnect(serverUrl) {
             window.stop();
         } catch {}
         suppressAutoConnect = true;
-        checkServerAndRender();
-    }, 6500);
+        checkServerAndRender({ primaryTimeoutMs: 3500 });
+    }, 5500);
 
     window.location.replace(buildDirectAppEnterUrl(serverUrl));
+}
+
+async function probeGatewayHealth(url, timeoutMs = 5000) {
+    const res = await fetch(`${url}/gateway/health`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data && data.gateway === 'ok') {
+        return data;
+    }
+    throw new Error(`Unexpected response (HTTP ${res.status})`);
 }
 
 async function checkAppUpdateInBackground(serverUrl) {
@@ -268,14 +309,16 @@ async function checkAppUpdateInBackground(serverUrl) {
     } catch {}
 }
 
-async function checkServerAndRender() {
+async function checkServerAndRender({ primaryTimeoutMs = 5000 } = {}) {
     stopAutoConnect();
     stopPolling();
 
-    const serverUrl = getEffectiveServerUrl();
-    injectDnsPrefetch(serverUrl);
-    serverUrlInput.value = serverUrl;
-    termServerUrl.textContent = serverUrl;
+    const candidates = getCandidateServerUrls();
+    const primaryUrl = candidates[0] || DEFAULT_SERVER_URL;
+    activeServerUrl = primaryUrl;
+    injectDnsPrefetch(primaryUrl);
+    serverUrlInput.value = primaryUrl;
+    termServerUrl.textContent = primaryUrl;
     termGatewayState.className = 'val warn';
     termGatewayState.textContent = 'PROBING...';
     termCoreState.className = 'val';
@@ -284,60 +327,85 @@ async function checkServerAndRender() {
     statusTagText.textContent = 'CONNECTING // GATEWAY';
     showOnlyPane(null);
 
-    try {
-        const res = await fetch(`${serverUrl}/gateway/health`, {
-            method: 'GET',
-            cache: 'no-store',
-            signal: AbortSignal.timeout(6000),
-        });
-        const data = await res.json().catch(() => ({}));
+    let resolvedUrl = '';
+    let resolvedData = null;
 
-        if (data && data.gateway === 'ok') {
-            statusDot.className = 'pulse-dot ok';
-            statusTagText.textContent = 'GATEWAY // ONLINE';
-            termGatewayState.className = 'val ok';
-            termGatewayState.textContent = 'ONLINE (AES-256-GCM)';
+    for (let i = 0; i < candidates.length; i += 1) {
+        const candidateUrl = candidates[i];
+        if (i > 0) {
+            termServerUrl.textContent = candidateUrl;
+            termGatewayState.className = 'val warn';
+            termGatewayState.textContent = `FAILOVER (${i}/${candidates.length - 1})...`;
+            statusTagText.textContent = 'FAILOVER // BACKUP_SERVER';
+            injectDnsPrefetch(candidateUrl);
+        }
+        try {
+            const timeoutMs = i === 0 ? primaryTimeoutMs : 4500;
+            const data = await probeGatewayHealth(candidateUrl, timeoutMs);
+            resolvedUrl = candidateUrl;
+            resolvedData = data;
+            break;
+        } catch {}
+    }
 
-            if (data.ok) {
-                termCoreState.className = 'val ok';
-                termCoreState.textContent = 'READY';
-            } else {
-                termCoreState.className = 'val warn';
-                termCoreState.textContent = 'STARTING_OR_MAINTENANCE';
-            }
+    if (resolvedUrl && resolvedData) {
+        activeServerUrl = resolvedUrl;
+        const usedFallback = resolvedUrl !== primaryUrl;
+        termServerUrl.textContent = resolvedUrl;
+        statusDot.className = 'pulse-dot ok';
+        statusTagText.textContent = usedFallback ? 'BACKUP // ONLINE' : 'GATEWAY // ONLINE';
+        termGatewayState.className = 'val ok';
+        termGatewayState.textContent = usedFallback ? 'ONLINE (BACKUP FAILOVER)' : 'ONLINE (AES-256-GCM)';
 
-            const autoTarget = getSavedAutoConnectTarget();
-            if (!suppressAutoConnect && autoTarget === serverUrl) {
-                showOnlyPane(autoConnectPane);
-                window.location.replace(buildDirectAppEnterUrl(serverUrl));
-                return;
-            }
+        if (resolvedData.ok) {
+            termCoreState.className = 'val ok';
+            termCoreState.textContent = 'READY';
+        } else {
+            termCoreState.className = 'val warn';
+            termCoreState.textContent = 'STARTING_OR_MAINTENANCE';
+        }
 
-            checkAppUpdateInBackground(serverUrl);
-            showOnlyPane(readyPane);
+        if (usedFallback) {
+            showAlert(
+                '[DỰ PHÒNG TỰ ĐỘNG]',
+                `Không kết nối được máy chủ chính (${primaryUrl}). Ứng dụng đã tự động chuyển sang máy chủ dự phòng: ${resolvedUrl}`,
+                true,
+            );
+        }
+
+        const autoTarget = getSavedAutoConnectTarget();
+        if (!suppressAutoConnect && autoTarget === resolvedUrl) {
+            showOnlyPane(autoConnectPane);
+            window.location.replace(buildDirectAppEnterUrl(resolvedUrl));
             return;
         }
-        throw new Error(`Unexpected response (HTTP ${res.status})`);
-    } catch {
-        statusDot.className = 'pulse-dot err';
-        statusTagText.textContent = 'OFFLINE // UNREACHABLE';
-        termGatewayState.className = 'val err';
-        termGatewayState.textContent = 'UNREACHABLE';
-        termCoreState.className = 'val err';
-        termCoreState.textContent = 'OFFLINE';
-        showAlert(
-            '[ERR // SERVER_UNREACHABLE]',
-            `Không thể kết nối tới máy chủ ${serverUrl}. Hãy kiểm tra kết nối mạng hoặc nhấn nút "Máy chủ" ở góc trên để đổi địa chỉ.`,
-        );
-        showOnlyPane(offlinePane);
+
+        checkAppUpdateInBackground(resolvedUrl);
+        showOnlyPane(readyPane);
+        return;
     }
+
+    statusDot.className = 'pulse-dot err';
+    statusTagText.textContent = 'OFFLINE // UNREACHABLE';
+    termGatewayState.className = 'val err';
+    termGatewayState.textContent = 'UNREACHABLE';
+    termCoreState.className = 'val err';
+    termCoreState.textContent = 'OFFLINE';
+    const triedLabel = candidates.length > 1
+        ? `${primaryUrl} và ${candidates.slice(1).join(', ')}`
+        : primaryUrl;
+    showAlert(
+        '[ERR // SERVER_UNREACHABLE]',
+        `Không thể kết nối tới máy chủ (${triedLabel}). Hãy kiểm tra kết nối mạng hoặc nhấn nút "Máy chủ" ở góc trên để đổi địa chỉ.`,
+    );
+    showOnlyPane(offlinePane);
 }
 
 async function startBrowserTicketFlow() {
     stopPolling();
     showAlert('', '');
 
-    const serverUrl = getEffectiveServerUrl();
+    const serverUrl = getActiveServerUrl();
     const { verifier, challenge, matchCode } = await generateTicketPkce();
     activeAuthUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}`;
 
@@ -387,7 +455,7 @@ async function startBrowserTicketFlow() {
 
 // Event Listeners
 openUpdateBtn?.addEventListener('click', () => {
-    const target = latestDownloadPageUrl || `${getEffectiveServerUrl()}/downloads`;
+    const target = latestDownloadPageUrl || `${getActiveServerUrl()}/downloads`;
     openExternalBrowser(target);
 });
 
@@ -450,7 +518,7 @@ browserLoginBtn.addEventListener('click', () => {
 });
 
 directWebviewBtn.addEventListener('click', () => {
-    const serverUrl = getEffectiveServerUrl();
+    const serverUrl = getActiveServerUrl();
     try {
         localStorage.setItem(STORAGE_AUTOCONNECT, serverUrl);
     } catch {}

@@ -28,7 +28,23 @@ try {
     }
 } catch {}
 
+function normalizeUrl(raw) {
+    let val = String(raw || '').trim();
+    if (!val) return '';
+    if (!/^https?:\/\//i.test(val)) {
+        const isLocal = /^(localhost|127\.0\.0\.1|192\.168\.|10\.)/i.test(val);
+        val = `${isLocal ? 'http' : 'https'}://${val}`;
+    }
+    try {
+        const parsed = new URL(val);
+        return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+        return '';
+    }
+}
+
 let serverUrl = 'http://localhost:3000';
+let fallbackUrls = [];
 if (fs.existsSync(targetFile)) {
     const raw = fs.readFileSync(targetFile, 'utf8');
     const match = raw.match(/__ST_DEFAULT_SERVER_URL__\s*=\s*("([^"\\]|\\.)*")/);
@@ -37,20 +53,44 @@ if (fs.existsSync(targetFile)) {
             serverUrl = JSON.parse(match[1]);
         } catch {}
     }
+    const fbMatch = raw.match(/__ST_FALLBACK_SERVER_URLS__\s*=\s*(\[[\s\S]*?\])\s*;/);
+    if (fbMatch) {
+        try {
+            const parsed = JSON.parse(fbMatch[1]);
+            if (Array.isArray(parsed)) {
+                fallbackUrls = parsed.map(normalizeUrl).filter(Boolean);
+            }
+        } catch {}
+    }
 }
 
 const envUrl = String(process.env.DEFAULT_SERVER_URL || '').trim();
 if (envUrl) {
-    serverUrl = envUrl.replace(/\/+$/, '');
+    const normalizedPrimary = normalizeUrl(envUrl);
+    if (normalizedPrimary) {
+        serverUrl = normalizedPrimary;
+    }
 }
+
+if (process.env.FALLBACK_SERVER_URLS !== undefined) {
+    const rawFallbacks = String(process.env.FALLBACK_SERVER_URLS || '').trim();
+    fallbackUrls = rawFallbacks
+        ? rawFallbacks.split(/[\s,;]+/).map(normalizeUrl).filter(Boolean)
+        : [];
+}
+
+fallbackUrls = Array.from(new Set(fallbackUrls)).filter((u) => u && u !== serverUrl);
 
 const content = [
     '// Auto-managed configuration for multi-platform client',
     `window.__ST_DEFAULT_SERVER_URL__ = ${JSON.stringify(serverUrl)};`,
+    `window.__ST_FALLBACK_SERVER_URLS__ = ${JSON.stringify(fallbackUrls)};`,
     `window.__ST_BRAND_NAME__ = ${JSON.stringify(brandName)};`,
     `window.__ST_CLIENT_VERSION__ = ${JSON.stringify(clientVersion)};`,
     '',
 ].join('\n');
 
 fs.writeFileSync(targetFile, content, 'utf8');
-console.info(`[sync-url] Server=${serverUrl} | Brand=${brandName} | Version=${clientVersion}`);
+console.info(
+    `[sync-url] Server=${serverUrl} | Fallbacks=${fallbackUrls.join(',') || 'none'} | Brand=${brandName} | Version=${clientVersion}`,
+);
