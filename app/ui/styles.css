@@ -107,6 +107,17 @@ body {
   color: var(--cyan);
 }
 
+.ver-badge {
+  padding: 4px 9px;
+  background: rgba(0, 240, 255, 0.06);
+  border: 1px solid rgba(0, 240, 255, 0.24);
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.69rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
 .pulse-dot {
   width: 8px;
   height: 8px;
@@ -211,37 +222,24 @@ h1 {
   color: #fff;
 }
 
-.settings-drawer {
-  margin-bottom: 18px;
-  padding: 14px;
-  background: rgba(3, 8, 18, 0.92);
-  border: 1px solid rgba(0, 240, 255, 0.35);
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.settings-drawer label {
-  display: block;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.71rem;
-  color: var(--cyan);
-  letter-spacing: 0.06em;
-  margin-bottom: 7px;
+.alert-box strong.update-title {
+  color: var(--ok);
 }
-.settings-drawer input {
-  width: 100%;
-  padding: 10px 12px;
-  background: #02060c;
-  border: 1px solid rgba(0, 240, 255, 0.32);
-  color: #fff;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.84rem;
-  outline: none;
+.update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-color: var(--ok);
+  color: var(--ok);
 }
-.settings-drawer input:focus { border-color: var(--cyan); }
-.drawer-hint {
-  font-size: 0.75rem;
-  color: var(--muted);
-  margin: 7px 0 11px;
-  line-height: 1.45;
-}
+
 .drawer-actions {
   display: flex;
   gap: 8px;
@@ -278,6 +276,10 @@ h1 {
 }
 
 .btn-direct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   width: 100%;
   padding: 11px 16px;
   background: rgba(0, 240, 255, 0.07);

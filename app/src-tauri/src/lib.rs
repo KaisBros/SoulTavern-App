@@ -14,9 +14,9 @@ fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), String>
         .map_err(|err| err.to_string())
 }
 
-/// Intercepts `/__tauri_launcher` navigations from the remote SillyTavern server
-/// (e.g. when switching Server URL or logging out) and cleanly returns the WebView
-/// to the embedded local launcher screen on all 5 OSes.
+/// Intercepts `/__tauri_launcher` navigations from the remote gateway
+/// (e.g. on logout or reconnect) and cleanly returns the WebView
+/// to the locked embedded local launcher screen on all 5 OSes.
 fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("launcher-nav")
         .on_navigation(|webview, url| {
@@ -25,7 +25,7 @@ fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
                 let suffix = if logged_out {
                     "index.html?logged_out=1"
                 } else {
-                    "index.html?settings=1"
+                    "index.html?reconnect=1"
                 };
                 let local_origin = if cfg!(windows) || cfg!(target_os = "android") {
                     "http://tauri.localhost"

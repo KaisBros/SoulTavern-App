@@ -7,6 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const projectRoot = path.resolve(appRoot, '..');
 const targetFile = path.resolve(appRoot, 'ui/server-config.js');
+const indexHtmlFile = path.resolve(appRoot, 'ui/index.html');
 const brandJsonPath = path.resolve(projectRoot, 'config/brand.json');
 const pkgJsonPath = path.resolve(appRoot, 'package.json');
 
@@ -20,7 +21,7 @@ try {
     }
 } catch {}
 
-let clientVersion = '1.0.0';
+let clientVersion = '1.0.4';
 try {
     if (fs.existsSync(pkgJsonPath)) {
         const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
@@ -43,6 +44,14 @@ function normalizeUrl(raw) {
     }
 }
 
+function escapeHtmlAttr(value) {
+    return String(value || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
 let serverUrl = 'http://localhost:3000';
 let fallbackUrls = [];
 if (fs.existsSync(targetFile)) {
@@ -50,7 +59,8 @@ if (fs.existsSync(targetFile)) {
     const match = raw.match(/__ST_DEFAULT_SERVER_URL__\s*=\s*("([^"\\]|\\.)*")/);
     if (match) {
         try {
-            serverUrl = JSON.parse(match[1]);
+            const parsedPrimary = normalizeUrl(JSON.parse(match[1]));
+            if (parsedPrimary) serverUrl = parsedPrimary;
         } catch {}
     }
     const fbMatch = raw.match(/__ST_FALLBACK_SERVER_URLS__\s*=\s*(\[[\s\S]*?\])\s*;/);
@@ -91,6 +101,22 @@ const content = [
 ].join('\n');
 
 fs.writeFileSync(targetFile, content, 'utf8');
+
+const preconnectOrigins = Array.from(new Set([serverUrl, ...fallbackUrls].filter(Boolean)));
+if (fs.existsSync(indexHtmlFile) && preconnectOrigins.length > 0) {
+    const rawHtml = fs.readFileSync(indexHtmlFile, 'utf8');
+    const markerRe = /(<!--\s*ST_PRECONNECT_START\s*-->)[\s\S]*?(<!--\s*ST_PRECONNECT_END\s*-->)/;
+    if (markerRe.test(rawHtml)) {
+        const preconnectTags = preconnectOrigins
+            .map((origin) => `  <link rel="preconnect" href="${escapeHtmlAttr(origin)}" crossorigin />`)
+            .join('\n');
+        const nextHtml = rawHtml.replace(markerRe, `$1\n${preconnectTags}\n  $2`);
+        if (nextHtml !== rawHtml) {
+            fs.writeFileSync(indexHtmlFile, nextHtml, 'utf8');
+        }
+    }
+}
+
 console.info(
     `[sync-url] Server=${serverUrl} | Fallbacks=${fallbackUrls.join(',') || 'none'} | Brand=${brandName} | Version=${clientVersion}`,
 );
