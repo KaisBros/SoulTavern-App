@@ -23,7 +23,7 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.5').trim() || '1.0.5';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.6').trim() || '1.0.6';
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
@@ -137,6 +137,11 @@ function warmPreconnectOrigins(urls) {
                 (el) => el.href === origin || el.href === `${origin}/`,
             );
             if (!existing) {
+                const dnsLink = document.createElement('link');
+                dnsLink.rel = 'dns-prefetch';
+                dnsLink.href = origin;
+                document.head.appendChild(dnsLink);
+
                 const link = document.createElement('link');
                 link.rel = 'preconnect';
                 link.href = origin;

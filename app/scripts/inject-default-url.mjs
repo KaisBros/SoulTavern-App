@@ -21,7 +21,7 @@ try {
     }
 } catch {}
 
-let clientVersion = '1.0.5';
+let clientVersion = '1.0.6';
 try {
     if (fs.existsSync(pkgJsonPath)) {
         const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
@@ -108,7 +108,11 @@ if (fs.existsSync(indexHtmlFile) && preconnectOrigins.length > 0) {
     const markerRe = /(<!--\s*ST_PRECONNECT_START\s*-->)[\s\S]*?(<!--\s*ST_PRECONNECT_END\s*-->)/;
     if (markerRe.test(rawHtml)) {
         const preconnectTags = preconnectOrigins
-            .map((origin) => `  <link rel="preconnect" href="${escapeHtmlAttr(origin)}" crossorigin />`)
+            .map(
+                (origin) =>
+                    `  <link rel="dns-prefetch" href="${escapeHtmlAttr(origin)}" />\n` +
+                    `  <link rel="preconnect" href="${escapeHtmlAttr(origin)}" crossorigin />`,
+            )
             .join('\n');
         const nextHtml = rawHtml.replace(markerRe, `$1\n${preconnectTags}\n  $2`);
         if (nextHtml !== rawHtml) {

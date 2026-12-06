@@ -1,0 +1,355 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const DARK_BG_HEX = '#04070D';
+const ICON_BG_HEX = '#000000';
+
+function walkFiles(dir, predicate, results = []) {
+    if (!fs.existsSync(dir)) return results;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            walkFiles(fullPath, predicate, results);
+        } else if (predicate(fullPath, entry.name)) {
+            results.push(fullPath);
+        }
+    }
+    return results;
+}
+
+function walkDirs(dir, predicate, results = []) {
+    if (!fs.existsSync(dir)) return results;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const fullPath = path.join(dir, entry.name);
+        if (predicate(fullPath, entry.name)) {
+            results.push(fullPath);
+        }
+        walkDirs(fullPath, predicate, results);
+    }
+    return results;
+}
+
+function buildMainActivityKotlin(packageName) {
+    return `package ${packageName}
+
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : TauriActivity() {
+    private var activeWebView: WebView? = null
+
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val darkBg = Color.parseColor("${DARK_BG_HEX}")
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.decorView.setBackgroundColor(darkBg)
+
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = darkBg
+            window.navigationBarColor = darkBg
+        }
+
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = false
+        insetsController.isAppearanceLightNavigationBars = false
+
+        val rootView = findViewById<View>(android.R.id.content)
+        rootView.setBackgroundColor(darkBg)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(systemBars.bottom, ime.bottom)
+            view.setPadding(systemBars.left, systemBars.top, systemBars.right, bottomInset)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(rootView)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val wv = activeWebView
+                if (wv != null && wv.canGoBack()) {
+                    val history = wv.copyBackForwardList()
+                    val prevUrl = if (history.currentIndex > 0) {
+                        history.getItemAtIndex(history.currentIndex - 1)?.url
+                    } else {
+                        null
+                    }
+                    if (prevUrl != null && !prevUrl.contains("tauri.localhost")) {
+                        wv.goBack()
+                        return
+                    }
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
+    }
+
+    override fun onWebViewCreate(webView: WebView) {
+        super.onWebViewCreate(webView)
+        activeWebView = webView
+
+        val darkBg = Color.parseColor("${DARK_BG_HEX}")
+        webView.setBackgroundColor(darkBg)
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        }
+
+        webView.settings.apply {
+            domStorageEnabled = true
+            databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+        }
+    }
+}
+`;
+}
+
+function patchAndroidManifestXml(xml) {
+    let next = String(xml || '');
+
+    // Ensure GPU hardware acceleration is enabled on <application> without altering usesCleartextTraffic
+    next = next.replace(/<application\b([^>]*)>/, (match, attrs) => {
+        if (/android:hardwareAccelerated\s*=/.test(attrs)) {
+            return match.replace(/android:hardwareAccelerated\s*=\s*"[^"]*"/, 'android:hardwareAccelerated="true"');
+        }
+        return `<application${attrs} android:hardwareAccelerated="true">`;
+    });
+
+    // Ensure main activity uses adjustResize so IME WindowInsets fire reliably on Android 10-15
+    next = next.replace(/<activity\b([^>]*MainActivity[^>]*)>/s, (match, attrs) => {
+        if (/android:windowSoftInputMode\s*=/.test(attrs)) {
+            return match.replace(
+                /android:windowSoftInputMode\s*=\s*"[^"]*"/,
+                'android:windowSoftInputMode="adjustResize"',
+            );
+        }
+        return `<activity${attrs} android:windowSoftInputMode="adjustResize">`;
+    });
+
+    return next;
+}
+
+function patchAndroidThemeXml(xml) {
+    let next = String(xml || '');
+    if (!/<style\b[^>]*>/i.test(next)) return next;
+
+    if (/<item\s+name="android:windowBackground">[^<]*<\/item>/i.test(next)) {
+        next = next.replace(
+            /<item\s+name="android:windowBackground">[^<]*<\/item>/gi,
+            `<item name="android:windowBackground">${DARK_BG_HEX}</item>`,
+        );
+    } else {
+        next = next.replace(
+            /(<style\b[^>]*>)/i,
+            `$1\n        <item name="android:windowBackground">${DARK_BG_HEX}</item>`,
+        );
+    }
+    return next;
+}
+
+export function patchAndroidProject(appDir) {
+    const androidMainDir = path.join(appDir, 'src-tauri', 'gen', 'android', 'app', 'src', 'main');
+    if (!fs.existsSync(androidMainDir)) {
+        throw new Error(`Android generated project not found at: ${androidMainDir}`);
+    }
+
+    const summary = {
+        mainActivityPath: '',
+        manifestPath: '',
+        iconsCopied: 0,
+        themesPatched: 0,
+        backgroundUpdated: false,
+    };
+
+    // 1. Patch MainActivity.kt (Edge-to-Edge insets, IME handling, dark system bars, WebView tuning, Back nav)
+    const javaDir = path.join(androidMainDir, 'java');
+    const mainActivities = walkFiles(javaDir, (_p, name) => name === 'MainActivity.kt');
+    if (mainActivities.length === 0) {
+        throw new Error(`MainActivity.kt not found under: ${javaDir}`);
+    }
+    const mainActivityPath = mainActivities[0];
+    const origActivity = fs.readFileSync(mainActivityPath, 'utf8');
+    const pkgMatch = origActivity.match(/^\s*package\s+([A-Za-z0-9_.]+)/m);
+    const packageName = pkgMatch ? pkgMatch[1] : 'com.sillytavern.client';
+    fs.writeFileSync(mainActivityPath, buildMainActivityKotlin(packageName), 'utf8');
+    summary.mainActivityPath = mainActivityPath;
+
+    // 2. Patch AndroidManifest.xml (hardwareAccelerated + adjustResize, preserving usesCleartextTraffic)
+    const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
+    if (fs.existsSync(manifestPath)) {
+        const origManifest = fs.readFileSync(manifestPath, 'utf8');
+        const patchedManifest = patchAndroidManifestXml(origManifest);
+        if (patchedManifest !== origManifest) {
+            fs.writeFileSync(manifestPath, patchedManifest, 'utf8');
+        }
+        summary.manifestPath = manifestPath;
+    }
+
+    // 3. Copy custom SoulTavern Android mipmap icons & ensure dark adaptive icon background
+    const resDir = path.join(androidMainDir, 'res');
+    const iconsSrcDir = path.join(appDir, 'src-tauri', 'icons', 'android');
+    if (fs.existsSync(resDir) && fs.existsSync(iconsSrcDir)) {
+        for (const entry of fs.readdirSync(iconsSrcDir, { withFileTypes: true })) {
+            if (!entry.isDirectory() || !entry.name.startsWith('mipmap-')) continue;
+            const srcMip = path.join(iconsSrcDir, entry.name);
+            const dstMip = path.join(resDir, entry.name);
+            fs.mkdirSync(dstMip, { recursive: true });
+            for (const file of fs.readdirSync(srcMip, { withFileTypes: true })) {
+                if (!file.isFile()) continue;
+                fs.copyFileSync(path.join(srcMip, file.name), path.join(dstMip, file.name));
+                summary.iconsCopied += 1;
+            }
+        }
+    }
+
+    if (fs.existsSync(resDir)) {
+        const valuesBgPath = path.join(resDir, 'values', 'ic_launcher_background.xml');
+        if (fs.existsSync(valuesBgPath)) {
+            fs.writeFileSync(
+                valuesBgPath,
+                `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">${ICON_BG_HEX}</color>\n</resources>\n`,
+                'utf8',
+            );
+            summary.backgroundUpdated = true;
+        }
+
+        const otherBgFiles = walkFiles(
+            resDir,
+            (fullPath, name) => name === 'ic_launcher_background.xml' && path.resolve(fullPath) !== path.resolve(valuesBgPath),
+        );
+        for (const file of otherBgFiles) {
+            const raw = fs.readFileSync(file, 'utf8');
+            const updated = raw.replace(/#[Ff]{6}/g, ICON_BG_HEX);
+            if (updated !== raw) {
+                fs.writeFileSync(file, updated, 'utf8');
+                summary.backgroundUpdated = true;
+            }
+        }
+
+        const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+        if (fs.existsSync(anydpiDir)) {
+            for (const file of walkFiles(anydpiDir, (_p, name) => /^ic_launcher.*\.xml$/i.test(name))) {
+                const raw = fs.readFileSync(file, 'utf8');
+                const updated = raw.replace(/@drawable\/ic_launcher_foreground/g, '@mipmap/ic_launcher_foreground');
+                if (updated !== raw) {
+                    fs.writeFileSync(file, updated, 'utf8');
+                }
+            }
+        }
+
+        // 4. Patch Android theme windowBackground to dark #04070D to eliminate cold-start white flash
+        const themeFiles = walkFiles(resDir, (_p, name) => name === 'themes.xml');
+        for (const themeFile of themeFiles) {
+            const raw = fs.readFileSync(themeFile, 'utf8');
+            const updated = patchAndroidThemeXml(raw);
+            if (updated !== raw) {
+                fs.writeFileSync(themeFile, updated, 'utf8');
+                summary.themesPatched += 1;
+            }
+        }
+    }
+
+    return summary;
+}
+
+function upsertPlistKey(plistXml, key, valueXml) {
+    const keyBlockRe = new RegExp(
+        `([ \\t]*)<key>${key}<\\/key>\\s*(?:<string>[\\s\\S]*?<\\/string>|<true\\s*\\/>|<false\\s*\\/>|<integer>[^<]*<\\/integer>)`,
+        'm',
+    );
+    if (keyBlockRe.test(plistXml)) {
+        return plistXml.replace(keyBlockRe, `$1<key>${key}</key>\n$1${valueXml}`);
+    }
+    const closeDictIdx = plistXml.lastIndexOf('</dict>');
+    if (closeDictIdx === -1) return plistXml;
+    return `${plistXml.slice(0, closeDictIdx)}\t<key>${key}</key>\n\t${valueXml}\n${plistXml.slice(closeDictIdx)}`;
+}
+
+export function patchIosProject(appDir) {
+    const appleGenDir = path.join(appDir, 'src-tauri', 'gen', 'apple');
+    if (!fs.existsSync(appleGenDir)) {
+        throw new Error(`iOS generated project not found at: ${appleGenDir}`);
+    }
+
+    const summary = {
+        iconsCopied: 0,
+        infoPlistPaths: [],
+    };
+
+    // 1. Copy custom SoulTavern iOS AppIcon PNGs into AppIcon.appiconset
+    const iosIconsSrcDir = path.join(appDir, 'src-tauri', 'icons', 'ios');
+    const appIconDirs = walkDirs(appleGenDir, (_p, name) => name === 'AppIcon.appiconset');
+    if (fs.existsSync(iosIconsSrcDir) && appIconDirs.length > 0) {
+        const pngFiles = fs.readdirSync(iosIconsSrcDir).filter((f) => f.toLowerCase().endsWith('.png'));
+        for (const appIconDir of appIconDirs) {
+            for (const png of pngFiles) {
+                fs.copyFileSync(path.join(iosIconsSrcDir, png), path.join(appIconDir, png));
+                summary.iconsCopied += 1;
+            }
+        }
+    }
+
+    // 2. Patch iOS Info.plist for light status bar icons on dark theme & full multitasking support
+    const infoPlists = walkFiles(appleGenDir, (fullPath, name) => {
+        if (name !== 'Info.plist') return false;
+        const rel = path.relative(appleGenDir, fullPath).replace(/\\/g, '/');
+        return !/(^|\/)(build|DerivedData|Tests|UITests|\.xcodeproj)(\/|$)/i.test(rel);
+    });
+
+    for (const plistPath of infoPlists) {
+        let content = fs.readFileSync(plistPath, 'utf8');
+        content = upsertPlistKey(content, 'UIStatusBarStyle', '<string>UIStatusBarStyleLightContent</string>');
+        content = upsertPlistKey(content, 'UIViewControllerBasedStatusBarAppearance', '<false/>');
+        content = upsertPlistKey(content, 'UIRequiresFullScreen', '<false/>');
+        content = upsertPlistKey(content, 'ITSAppUsesNonExemptEncryption', '<false/>');
+        fs.writeFileSync(plistPath, content, 'utf8');
+        summary.infoPlistPaths.push(plistPath);
+    }
+
+    return summary;
+}
+
+const isDirectRun =
+    process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectRun) {
+    const target = String(process.argv[2] || '').trim().toLowerCase();
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const appDir = path.resolve(__dirname, '..');
+
+    if (target === 'android') {
+        const res = patchAndroidProject(appDir);
+        console.info('[patch-mobile] Android project patched:', JSON.stringify(res));
+    } else if (target === 'ios') {
+        const res = patchIosProject(appDir);
+        console.info('[patch-mobile] iOS project patched:', JSON.stringify(res));
+    } else {
+        console.error('Usage: node ./scripts/patch-mobile-projects.mjs <android|ios>');
+        process.exit(1);
+    }
+}
