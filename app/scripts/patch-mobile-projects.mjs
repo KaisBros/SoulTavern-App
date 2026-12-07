@@ -186,6 +186,27 @@ class MainActivity : TauriActivity() {
         })
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        runCatching {
+            activeWebView?.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('st-app-resumed'));",
+                null,
+            )
+        }
+    }
+
+    override fun onPause() {
+        runCatching { CookieManager.getInstance().flush() }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        runCatching { CookieManager.getInstance().flush() }
+        super.onStop()
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         activeWebView = webView

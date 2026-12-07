@@ -288,6 +288,42 @@ h1 {
   margin-bottom: 10px;
 }
 
+.reg-code-box {
+  margin-bottom: 12px;
+  text-align: left;
+}
+.reg-code-label {
+  display: block;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--cyan);
+  margin-bottom: 5px;
+  letter-spacing: 0.03em;
+}
+.reg-code-hint {
+  color: var(--muted);
+  font-weight: 500;
+}
+.reg-code-input {
+  width: 100%;
+  padding: 11px 13px;
+  background: var(--panel-dark);
+  border: 1px solid rgba(0, 240, 255, 0.34);
+  color: #fff;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 16px;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.reg-code-input:focus {
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px rgba(0, 240, 255, 0.18);
+}
+.reg-code-input::placeholder {
+  color: #6a83a2;
+}
+
 .btn-discord.btn-browser-alt {
   background: rgba(88, 101, 242, 0.16);
   border: 1px solid rgba(88, 101, 242, 0.58);

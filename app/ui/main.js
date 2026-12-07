@@ -23,13 +23,18 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.9').trim() || '1.0.9';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.10').trim() || '1.0.10';
 const IS_MOBILE_DEVICE = /Android|iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
     not_in_guild: 'Tài khoản Discord của bạn không nằm trong Server Discord được cấp phép.',
     not_in_role: 'Tài khoản Discord của bạn chưa có Role yêu cầu trong Server Discord.',
+    registration_code_required: 'Tài khoản Discord này chưa đăng ký trên hệ thống. Vui lòng nhập Mã Đăng Ký rồi thử lại.',
+    registration_code_invalid: 'Mã Đăng Ký không chính xác. Nếu bạn đã có tài khoản, hãy xóa trống ô Mã Đăng Ký.',
+    registration_code_expired: 'Mã Đăng Ký này đã hết hạn sử dụng. Vui lòng liên hệ Quản trị viên để nhận mã mới.',
+    registration_code_exhausted: 'Mã Đăng Ký này đã hết số lượt sử dụng cho phép.',
+    registration_code_disabled: 'Mã Đăng Ký này hiện đang tạm khóa bởi Quản trị viên.',
     oauth_cancelled: 'Bạn đã hủy xác thực Discord trên trình duyệt.',
     rate_limited: 'Nhập sai mã đăng ký quá nhiều lần. Vui lòng thử lại sau ít phút.',
     service_unavailable: 'Máy chủ nội bộ hiện đang bận hoặc khởi động lại.',
@@ -248,6 +253,8 @@ const readyPane = document.getElementById('readyPane');
 const discordAppLoginBtn = document.getElementById('discordAppLoginBtn');
 const browserLoginBtn = document.getElementById('browserLoginBtn');
 const directWebviewBtn = document.getElementById('directWebviewBtn');
+const appRegCodeGroup = document.getElementById('appRegCodeGroup');
+const appRegCodeInput = document.getElementById('appRegCodeInput');
 const ticketPane = document.getElementById('ticketPane');
 const matchCodeDisplay = document.getElementById('matchCodeDisplay');
 const reopenBrowserBtn = document.getElementById('reopenBrowserBtn');
@@ -639,6 +646,10 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
             return;
         }
 
+        if (appRegCodeGroup) {
+            appRegCodeGroup.hidden = !Boolean(resolvedData.registrationCodeEnabled);
+        }
+
         const autoTarget = getSavedAutoConnectTarget();
         if (!suppressAutoConnect && autoTarget && autoTarget === resolvedUrl) {
             enterOfficialServer(resolvedUrl);
@@ -680,7 +691,10 @@ async function startBrowserTicketFlow({ preferDiscordApp = false } = {}) {
 
     const serverUrl = getActiveServerUrl();
     const { verifier, challenge, matchCode } = await generateTicketPkce();
-    const fallbackBrowserUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}`;
+    const typedRegCode = String(appRegCodeInput?.value || '').trim();
+    const fallbackBrowserUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}${
+        typedRegCode ? `&reg_code=${encodeURIComponent(typedRegCode)}` : ''
+    }`;
     activeAuthUrl = fallbackBrowserUrl;
 
     if (preferDiscordApp) {
@@ -690,7 +704,10 @@ async function startBrowserTicketFlow({ preferDiscordApp = false } = {}) {
             const res = await fetch(`${serverUrl}/auth/ticket/discord-url`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ticketChallenge: challenge }),
+                body: JSON.stringify({
+                    ticketChallenge: challenge,
+                    ...(typedRegCode ? { registrationCode: typedRegCode } : {}),
+                }),
                 signal: ctrl.signal,
             });
             if (res.ok) {
@@ -849,6 +866,12 @@ window.addEventListener('pagehide', () => {
 });
 
 window.addEventListener('focus', () => {
+    if (typeof activePollTick === 'function') {
+        activePollTick();
+    }
+});
+
+window.addEventListener('st-app-resumed', () => {
     if (typeof activePollTick === 'function') {
         activePollTick();
     }
