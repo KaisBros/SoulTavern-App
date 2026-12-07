@@ -23,7 +23,7 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.6').trim() || '1.0.6';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.7').trim() || '1.0.7';
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
@@ -38,6 +38,10 @@ function parseSemver(ver) {
     const m = String(ver || '').trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)/);
     if (!m) return null;
     return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function isForcedVersion(ver) {
+    return /^v?\d+\.\d+\.\d+(?:[-_.]?[fF])(?:\b|$)/.test(String(ver || '').trim());
 }
 
 function isNewerVersion(remoteVer, currentVer) {
@@ -235,6 +239,11 @@ const cancelTicketBtn = document.getElementById('cancelTicketBtn');
 const offlinePane = document.getElementById('offlinePane');
 const retryConnectBtn = document.getElementById('retryConnectBtn');
 const offlineBrowserLoginBtn = document.getElementById('offlineBrowserLoginBtn');
+const forceUpdatePane = document.getElementById('forceUpdatePane');
+const forceUpdateVer = document.getElementById('forceUpdateVer');
+const forceUpdateDesc = document.getElementById('forceUpdateDesc');
+const forceUpdateBtn = document.getElementById('forceUpdateBtn');
+const recheckForceUpdateBtn = document.getElementById('recheckForceUpdateBtn');
 
 let activeProbeController = null;
 let probeGeneration = 0;
@@ -245,9 +254,10 @@ let activeAuthUrl = '';
 let latestDownloadPageUrl = '';
 let suppressAutoConnect = false;
 let lastServerReachable = false;
+let forceUpdateRequired = false;
 
 function showOnlyPane(targetPane) {
-    for (const pane of [autoConnectPane, readyPane, ticketPane, offlinePane]) {
+    for (const pane of [autoConnectPane, readyPane, ticketPane, offlinePane, forceUpdatePane]) {
         if (pane) pane.hidden = pane !== targetPane;
     }
 }
@@ -291,6 +301,10 @@ function stopAutoConnect() {
 }
 
 function enterOfficialServer(serverUrl) {
+    if (forceUpdateRequired) {
+        showOnlyPane(forceUpdatePane);
+        return;
+    }
     if (!isAllowedOfficialServerUrl(serverUrl)) return;
     stopAutoConnect();
     stopPolling();
@@ -453,11 +467,34 @@ async function checkAppUpdateInBackground(serverUrl) {
         const catalog = await res.json();
         if (catalog?.version && isNewerVersion(catalog.version, CLIENT_VERSION)) {
             latestDownloadPageUrl = `${serverUrl}/downloads`;
+            const forced = Boolean(catalog.forceUpdate || isForcedVersion(catalog.version));
+            if (forced) {
+                forceUpdateRequired = true;
+                stopAutoConnect();
+                stopPolling();
+                updateBanner.hidden = true;
+                if (forceUpdateVer) {
+                    forceUpdateVer.textContent = `v${CLIENT_VERSION} -> ${catalog.version}`;
+                }
+                if (forceUpdateDesc) {
+                    forceUpdateDesc.textContent = `Phiên bản hiện tại (v${CLIENT_VERSION}) bắt buộc phải cập nhật lên ${catalog.version} để tiếp tục sử dụng ${BRAND_NAME}.`;
+                }
+                statusDot.className = 'pulse-dot err';
+                statusTagText.textContent = 'UPDATE // REQUIRED';
+                showAlert('', '');
+                showOnlyPane(forceUpdatePane);
+                return;
+            }
+            forceUpdateRequired = false;
             updateTitle.textContent = `[CẬP NHẬT MỚI // ${catalog.version}]`;
             updateBody.textContent = `Bạn đang dùng v${CLIENT_VERSION}. Đã có bản ${catalog.version} mới hơn.`;
             updateBanner.hidden = false;
         } else {
+            forceUpdateRequired = false;
             updateBanner.hidden = true;
+            if (forceUpdatePane && !forceUpdatePane.hidden) {
+                showOnlyPane(lastServerReachable ? readyPane : offlinePane);
+            }
         }
     } catch {
         // Non-blocking background check
@@ -470,6 +507,7 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
     stopAutoConnect();
     stopPolling();
     abortActiveProbe();
+    forceUpdateRequired = false;
 
     const currentGen = ++probeGeneration;
     const probeController = new AbortController();
@@ -566,6 +604,10 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
 }
 
 async function startBrowserTicketFlow() {
+    if (forceUpdateRequired) {
+        showOnlyPane(forceUpdatePane);
+        return;
+    }
     stopPolling();
     showAlert('', '');
 
@@ -668,6 +710,16 @@ cancelTicketBtn?.addEventListener('click', () => {
 });
 
 retryConnectBtn?.addEventListener('click', () => {
+    showAlert('', '');
+    checkServerAndRender();
+});
+
+forceUpdateBtn?.addEventListener('click', () => {
+    const target = latestDownloadPageUrl || `${getActiveServerUrl()}/downloads`;
+    openExternalBrowser(target);
+});
+
+recheckForceUpdateBtn?.addEventListener('click', () => {
     showAlert('', '');
     checkServerAndRender();
 });

@@ -120,6 +120,9 @@ class MainActivity : TauriActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                offscreenPreRaster = false
+            }
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
@@ -132,12 +135,20 @@ class MainActivity : TauriActivity() {
 function patchAndroidManifestXml(xml) {
     let next = String(xml || '');
 
-    // Ensure GPU hardware acceleration is enabled on <application> without altering usesCleartextTraffic
+    // Ensure GPU hardware acceleration & largeHeap are enabled on <application> without altering usesCleartextTraffic
     next = next.replace(/<application\b([^>]*)>/, (match, attrs) => {
+        let updated = match;
         if (/android:hardwareAccelerated\s*=/.test(attrs)) {
-            return match.replace(/android:hardwareAccelerated\s*=\s*"[^"]*"/, 'android:hardwareAccelerated="true"');
+            updated = updated.replace(/android:hardwareAccelerated\s*=\s*"[^"]*"/, 'android:hardwareAccelerated="true"');
+        } else {
+            updated = updated.replace(/>$/, ' android:hardwareAccelerated="true">');
         }
-        return `<application${attrs} android:hardwareAccelerated="true">`;
+        if (/android:largeHeap\s*=/.test(attrs)) {
+            updated = updated.replace(/android:largeHeap\s*=\s*"[^"]*"/, 'android:largeHeap="true"');
+        } else {
+            updated = updated.replace(/>$/, ' android:largeHeap="true">');
+        }
+        return updated;
     });
 
     // Ensure main activity uses adjustResize so IME WindowInsets fire reliably on Android 10-15
@@ -327,6 +338,7 @@ export function patchIosProject(appDir) {
         content = upsertPlistKey(content, 'UIViewControllerBasedStatusBarAppearance', '<false/>');
         content = upsertPlistKey(content, 'UIRequiresFullScreen', '<false/>');
         content = upsertPlistKey(content, 'ITSAppUsesNonExemptEncryption', '<false/>');
+        content = upsertPlistKey(content, 'CADisableMinimumFrameDurationOnPhone', '<true/>');
         fs.writeFileSync(plistPath, content, 'utf8');
         summary.infoPlistPaths.push(plistPath);
     }
