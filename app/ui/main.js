@@ -24,7 +24,7 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.2').trim() || '1.1.2';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.3').trim() || '1.1.3';
 const IS_IOS_DEVICE = /iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
 
 const ERROR_LABELS = {

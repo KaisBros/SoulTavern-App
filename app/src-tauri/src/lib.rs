@@ -234,6 +234,7 @@ async fn perform_desktop_update(
 
         let mut builder = app
             .updater_builder()
+            .timeout(Duration::from_secs(180))
             .endpoints(vec![endpoint])
             .map_err(|err| format!("Không thể khởi tạo trình cập nhật: {err}"))?;
 
