@@ -284,10 +284,6 @@ h1 {
   margin: 8px 0 14px;
 }
 
-.btn-discord-native {
-  margin-bottom: 10px;
-}
-
 .reg-code-box {
   margin-bottom: 12px;
   text-align: left;
@@ -380,15 +376,6 @@ h1 {
 .auto-update-pane button + button,
 .force-update-pane button + button {
   margin-top: 8px;
-}
-
-.btn-discord.btn-browser-alt {
-  background: rgba(88, 101, 242, 0.16);
-  border: 1px solid rgba(88, 101, 242, 0.58);
-  box-shadow: none;
-}
-.btn-discord.btn-browser-alt:hover {
-  background: rgba(88, 101, 242, 0.28);
 }
 
 .btn-direct {
@@ -532,63 +519,6 @@ h1 {
 .btn-danger:hover {
   transform: translateY(-1px);
   box-shadow: 0 0 28px rgba(255, 59, 92, 0.54);
-}
-
-/* In-App Auto-Update Progress Pane */
-.auto-update-pane {
-  padding: 16px;
-  background: rgba(0, 240, 255, 0.05);
-  border: 1px solid rgba(0, 240, 255, 0.34);
-  border-top: 2px solid var(--cyan);
-}
-.auto-update-badge {
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.74rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: var(--cyan);
-}
-.auto-update-ver {
-  display: inline-block;
-  margin: 10px 0 12px;
-  padding: 4px 12px;
-  background: rgba(0, 240, 255, 0.12);
-  border: 1px solid rgba(0, 240, 255, 0.42);
-  color: #dffbff;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.84rem;
-  font-weight: 700;
-}
-.upd-progress-track {
-  width: 100%;
-  height: 10px;
-  background: rgba(4, 7, 13, 0.92);
-  border: 1px solid rgba(0, 240, 255, 0.36);
-  overflow: hidden;
-  position: relative;
-}
-.upd-progress-fill {
-  width: 0%;
-  height: 100%;
-  background: linear-gradient(90deg, #00f0ff 0%, #3b82f6 65%, #22d3ee 100%);
-  box-shadow: 0 0 14px rgba(0, 240, 255, 0.55);
-  transition: width 0.18s ease-out;
-}
-.upd-progress-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 7px 0 10px;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.76rem;
-  color: #a9d5ee;
-}
-.auto-update-desc {
-  font-size: 0.83rem;
-  color: #d7ecfb;
-  line-height: 1.54;
-  margin-bottom: 13px;
 }
 
 [hidden] { display: none !important; }

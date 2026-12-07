@@ -23,8 +23,7 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.0').trim() || '1.1.0';
-const IS_MOBILE_DEVICE = /Android|iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.1').trim() || '1.1.1';
 const IS_IOS_DEVICE = /iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
 
 const ERROR_LABELS = {
@@ -92,17 +91,7 @@ function isTrustedTargetUrl(fullUrl) {
 }
 
 function isTrustedExternalOpenUrl(fullUrl) {
-    if (isTrustedTargetUrl(fullUrl)) return true;
-    try {
-        const parsed = new URL(fullUrl);
-        return (
-            parsed.protocol === 'https:' &&
-            parsed.hostname === 'discord.com' &&
-            (parsed.pathname === '/oauth2/authorize' || parsed.pathname === '/api/oauth2/authorize')
-        );
-    } catch {
-        return false;
-    }
+    return isTrustedTargetUrl(fullUrl);
 }
 
 function purgeUntrustedStorage() {
@@ -251,7 +240,6 @@ const alertBody = document.getElementById('alertBody');
 const autoConnectPane = document.getElementById('autoConnectPane');
 const cancelAutoBtn = document.getElementById('cancelAutoBtn');
 const readyPane = document.getElementById('readyPane');
-const discordAppLoginBtn = document.getElementById('discordAppLoginBtn');
 const browserLoginBtn = document.getElementById('browserLoginBtn');
 const directWebviewBtn = document.getElementById('directWebviewBtn');
 const appRegCodeGroup = document.getElementById('appRegCodeGroup');
@@ -297,10 +285,6 @@ let desktopUpdateUnlisten = null;
 let lastServerReachable = false;
 let forceUpdateRequired = false;
 
-if (IS_MOBILE_DEVICE && discordAppLoginBtn) {
-    discordAppLoginBtn.hidden = false;
-    browserLoginBtn?.classList.add('btn-browser-alt');
-}
 if (IS_IOS_DEVICE) {
     if (forceUpdateBtn) forceUpdateBtn.textContent = 'Mở Safari tải bản mới nhất';
     if (forceUpdateBrowserBtn) forceUpdateBrowserBtn.hidden = true;
@@ -721,7 +705,7 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
     showOnlyPane(offlinePane);
 }
 
-async function startBrowserTicketFlow({ preferDiscordApp = false } = {}) {
+async function startBrowserTicketFlow() {
     if (forceUpdateRequired) {
         showOnlyPane(forceUpdatePane);
         return;
@@ -732,36 +716,9 @@ async function startBrowserTicketFlow({ preferDiscordApp = false } = {}) {
     const serverUrl = getActiveServerUrl();
     const { verifier, challenge, matchCode } = await generateTicketPkce();
     const typedRegCode = String(appRegCodeInput?.value || '').trim();
-    const fallbackBrowserUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}${
+    activeAuthUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}${
         typedRegCode ? `&reg_code=${encodeURIComponent(typedRegCode)}` : ''
     }`;
-    activeAuthUrl = fallbackBrowserUrl;
-
-    if (preferDiscordApp) {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 3500);
-        try {
-            const res = await fetch(`${serverUrl}/auth/ticket/discord-url`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    ticketChallenge: challenge,
-                    ...(typedRegCode ? { registrationCode: typedRegCode } : {}),
-                }),
-                signal: ctrl.signal,
-            });
-            if (res.ok) {
-                const payload = await res.json().catch(() => ({}));
-                if (payload?.ok && payload.mode === 'direct' && payload.authorizeUrl && isTrustedExternalOpenUrl(payload.authorizeUrl)) {
-                    activeAuthUrl = payload.authorizeUrl;
-                }
-            }
-        } catch {
-            // Fall back to standard browser login page
-        } finally {
-            clearTimeout(t);
-        }
-    }
 
     matchCodeDisplay.textContent = matchCode;
     showOnlyPane(ticketPane);
@@ -1021,16 +978,12 @@ cancelAutoBtn?.addEventListener('click', () => {
     showOnlyPane(lastServerReachable ? readyPane : offlinePane);
 });
 
-discordAppLoginBtn?.addEventListener('click', () => {
-    startBrowserTicketFlow({ preferDiscordApp: true });
-});
-
 browserLoginBtn?.addEventListener('click', () => {
-    startBrowserTicketFlow({ preferDiscordApp: false });
+    startBrowserTicketFlow();
 });
 
 offlineBrowserLoginBtn?.addEventListener('click', () => {
-    startBrowserTicketFlow({ preferDiscordApp: IS_MOBILE_DEVICE });
+    startBrowserTicketFlow();
 });
 
 directWebviewBtn?.addEventListener('click', () => {
