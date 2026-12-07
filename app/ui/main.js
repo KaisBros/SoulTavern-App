@@ -23,7 +23,8 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.8').trim() || '1.0.8';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.9').trim() || '1.0.9';
+const IS_MOBILE_DEVICE = /Android|iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
@@ -79,6 +80,20 @@ function isTrustedTargetUrl(fullUrl) {
     try {
         const origin = new URL(fullUrl).origin;
         return OFFICIAL_SERVER_SET.has(origin);
+    } catch {
+        return false;
+    }
+}
+
+function isTrustedExternalOpenUrl(fullUrl) {
+    if (isTrustedTargetUrl(fullUrl)) return true;
+    try {
+        const parsed = new URL(fullUrl);
+        return (
+            parsed.protocol === 'https:' &&
+            parsed.hostname === 'discord.com' &&
+            (parsed.pathname === '/oauth2/authorize' || parsed.pathname === '/api/oauth2/authorize')
+        );
     } catch {
         return false;
     }
@@ -185,7 +200,7 @@ async function generateTicketPkce() {
 }
 
 async function openExternalBrowser(url) {
-    if (!isTrustedTargetUrl(url)) return;
+    if (!isTrustedExternalOpenUrl(url)) return;
     const bridge = window.__TAURI__;
     if (bridge?.core?.invoke) {
         try {
@@ -230,6 +245,7 @@ const alertBody = document.getElementById('alertBody');
 const autoConnectPane = document.getElementById('autoConnectPane');
 const cancelAutoBtn = document.getElementById('cancelAutoBtn');
 const readyPane = document.getElementById('readyPane');
+const discordAppLoginBtn = document.getElementById('discordAppLoginBtn');
 const browserLoginBtn = document.getElementById('browserLoginBtn');
 const directWebviewBtn = document.getElementById('directWebviewBtn');
 const ticketPane = document.getElementById('ticketPane');
@@ -250,11 +266,17 @@ let probeGeneration = 0;
 let directNavWatchdog = null;
 let directNavInFlight = false;
 let pollTimer = null;
+let activePollTick = null;
 let activeAuthUrl = '';
 let latestDownloadPageUrl = '';
 let suppressAutoConnect = false;
 let lastServerReachable = false;
 let forceUpdateRequired = false;
+
+if (IS_MOBILE_DEVICE && discordAppLoginBtn) {
+    discordAppLoginBtn.hidden = false;
+    browserLoginBtn?.classList.add('btn-browser-alt');
+}
 
 function showOnlyPane(targetPane) {
     for (const pane of [autoConnectPane, readyPane, ticketPane, offlinePane, forceUpdatePane]) {
@@ -278,6 +300,7 @@ function stopPolling() {
         clearInterval(pollTimer);
         pollTimer = null;
     }
+    activePollTick = null;
 }
 
 function abortActiveProbe() {
@@ -471,6 +494,30 @@ function activateForcedUpdateLock(serverUrl, latestVersion) {
     showOnlyPane(forceUpdatePane);
 }
 
+async function fetchReleaseSummaryBeforeEnter(serverUrl, timeoutMs = 2500) {
+    if (!isAllowedOfficialServerUrl(serverUrl)) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(`${serverUrl}/downloads/api/releases`, {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const catalog = await res.json();
+        if (!catalog || !catalog.version) return null;
+        return {
+            version: catalog.version,
+            forceUpdate: Boolean(catalog.forceUpdate || isForcedVersion(catalog.version)),
+        };
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function checkAppUpdateInBackground(serverUrl) {
     if (!isAllowedOfficialServerUrl(serverUrl)) return;
     const controller = new AbortController();
@@ -577,7 +624,11 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
             );
         }
 
-        const latestRel = resolvedData.latestRelease;
+        let latestRel = resolvedData.latestRelease;
+        if (!latestRel) {
+            latestRel = await fetchReleaseSummaryBeforeEnter(resolvedUrl, 2500);
+            if (currentGen !== probeGeneration) return;
+        }
         if (
             latestRel &&
             latestRel.version &&
@@ -619,7 +670,7 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
     showOnlyPane(offlinePane);
 }
 
-async function startBrowserTicketFlow() {
+async function startBrowserTicketFlow({ preferDiscordApp = false } = {}) {
     if (forceUpdateRequired) {
         showOnlyPane(forceUpdatePane);
         return;
@@ -629,7 +680,31 @@ async function startBrowserTicketFlow() {
 
     const serverUrl = getActiveServerUrl();
     const { verifier, challenge, matchCode } = await generateTicketPkce();
-    activeAuthUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}`;
+    const fallbackBrowserUrl = `${serverUrl}/auth/login?ticket_challenge=${encodeURIComponent(challenge)}`;
+    activeAuthUrl = fallbackBrowserUrl;
+
+    if (preferDiscordApp) {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3500);
+        try {
+            const res = await fetch(`${serverUrl}/auth/ticket/discord-url`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticketChallenge: challenge }),
+                signal: ctrl.signal,
+            });
+            if (res.ok) {
+                const payload = await res.json().catch(() => ({}));
+                if (payload?.ok && payload.mode === 'direct' && payload.authorizeUrl && isTrustedExternalOpenUrl(payload.authorizeUrl)) {
+                    activeAuthUrl = payload.authorizeUrl;
+                }
+            }
+        } catch {
+            // Fall back to standard browser login page
+        } finally {
+            clearTimeout(t);
+        }
+    }
 
     matchCodeDisplay.textContent = matchCode;
     showOnlyPane(ticketPane);
@@ -637,7 +712,9 @@ async function startBrowserTicketFlow() {
     await openExternalBrowser(activeAuthUrl);
 
     const startedAt = Date.now();
-    pollTimer = setInterval(async () => {
+    let pollInFlight = false;
+    const pollOnce = async () => {
+        if (pollInFlight || !pollTimer) return;
         if (Date.now() - startedAt > 120_000) {
             stopPolling();
             showAlert('[TICKET_EXPIRED]', 'Phiên chờ xác thực trên trình duyệt đã hết hạn (2 phút). Vui lòng nhấn thử lại.');
@@ -645,6 +722,7 @@ async function startBrowserTicketFlow() {
             return;
         }
 
+        pollInFlight = true;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 4500);
         try {
@@ -677,8 +755,12 @@ async function startBrowserTicketFlow() {
             // Retry on next poll interval
         } finally {
             clearTimeout(timer);
+            pollInFlight = false;
         }
-    }, 1500);
+    };
+
+    activePollTick = pollOnce;
+    pollTimer = setInterval(pollOnce, 1500);
 }
 
 // Event Listeners
@@ -698,12 +780,16 @@ cancelAutoBtn?.addEventListener('click', () => {
     showOnlyPane(lastServerReachable ? readyPane : offlinePane);
 });
 
+discordAppLoginBtn?.addEventListener('click', () => {
+    startBrowserTicketFlow({ preferDiscordApp: true });
+});
+
 browserLoginBtn?.addEventListener('click', () => {
-    startBrowserTicketFlow();
+    startBrowserTicketFlow({ preferDiscordApp: false });
 });
 
 offlineBrowserLoginBtn?.addEventListener('click', () => {
-    startBrowserTicketFlow();
+    startBrowserTicketFlow({ preferDiscordApp: IS_MOBILE_DEVICE });
 });
 
 directWebviewBtn?.addEventListener('click', () => {
@@ -760,6 +846,21 @@ window.addEventListener('pagehide', () => {
         directNavWatchdog = null;
     }
     directNavInFlight = false;
+});
+
+window.addEventListener('focus', () => {
+    if (typeof activePollTick === 'function') {
+        activePollTick();
+    }
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (typeof activePollTick === 'function') {
+        activePollTick();
+    } else if (lastServerReachable && !directNavInFlight) {
+        checkAppUpdateInBackground(getActiveServerUrl());
+    }
 });
 
 checkServerAndRender();

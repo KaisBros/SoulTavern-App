@@ -116,6 +116,21 @@ class MainActivity : TauriActivity() {
                 true
             }.getOrDefault(false)
         }
+
+        @JavascriptInterface
+        fun openExternalUrl(rawUrl: String): Boolean {
+            val clean = rawUrl.trim()
+            if (!clean.startsWith("https://") && !clean.startsWith("http://")) return false
+            return runCatching {
+                activity.runOnUiThread {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(intent)
+                }
+                true
+            }.getOrDefault(false)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -278,16 +293,43 @@ function patchAndroidManifestXml(xml) {
         return updated;
     });
 
-    // Ensure main activity uses adjustResize so IME WindowInsets fire reliably on Android 10-15
-    next = next.replace(/<activity\b([^>]*MainActivity[^>]*)>/s, (match, attrs) => {
+    // Ensure main activity uses adjustResize + singleTask (so soultavern:// deep-link returns to existing WebView without wiping PKCE memory)
+    next = next.replace(/<activity\b([^>]*MainActivity[^>]*?)(\s*\/)?>/s, (_match, rawAttrs, selfClosing) => {
+        let attrs = rawAttrs;
         if (/android:windowSoftInputMode\s*=/.test(attrs)) {
-            return match.replace(
+            attrs = attrs.replace(
                 /android:windowSoftInputMode\s*=\s*"[^"]*"/,
                 'android:windowSoftInputMode="adjustResize"',
             );
+        } else {
+            attrs = `${attrs} android:windowSoftInputMode="adjustResize"`;
         }
-        return `<activity${attrs} android:windowSoftInputMode="adjustResize">`;
+        if (/android:launchMode\s*=/.test(attrs)) {
+            attrs = attrs.replace(
+                /android:launchMode\s*=\s*"[^"]*"/,
+                'android:launchMode="singleTask"',
+            );
+        } else {
+            attrs = `${attrs} android:launchMode="singleTask"`;
+        }
+        if (selfClosing) {
+            return `<activity${attrs}>\n        </activity>`;
+        }
+        return `<activity${attrs}>`;
     });
+
+    // Register soultavern:// custom deep-link scheme for instant 1-tap return after Discord App / Browser OAuth
+    if (!next.includes('android:scheme="soultavern"')) {
+        const deepLinkFilter = [
+            '            <intent-filter>',
+            '                <action android:name="android.intent.action.VIEW" />',
+            '                <category android:name="android.intent.category.DEFAULT" />',
+            '                <category android:name="android.intent.category.BROWSABLE" />',
+            '                <data android:scheme="soultavern" />',
+            '            </intent-filter>',
+        ].join('\n');
+        next = next.replace(/(<activity\b[^>]*MainActivity[^>]*>)/s, `$1\n${deepLinkFilter}`);
+    }
 
     return next;
 }
@@ -488,6 +530,26 @@ export function patchIosProject(appDir) {
         );
         content = upsertPlistKey(content, 'UIFileSharingEnabled', '<true/>');
         content = upsertPlistKey(content, 'LSSupportsOpeningDocumentsInPlace', '<true/>');
+        if (!/<string>soultavern<\/string>/.test(content)) {
+            const closeDictIdx = content.lastIndexOf('</dict>');
+            if (closeDictIdx !== -1) {
+                const urlTypesXml = [
+                    '\t<key>CFBundleURLTypes</key>',
+                    '\t<array>',
+                    '\t\t<dict>',
+                    '\t\t\t<key>CFBundleURLName</key>',
+                    '\t\t\t<string>com.sillytavern.client</string>',
+                    '\t\t\t<key>CFBundleURLSchemes</key>',
+                    '\t\t\t<array>',
+                    '\t\t\t\t<string>soultavern</string>',
+                    '\t\t\t</array>',
+                    '\t\t</dict>',
+                    '\t</array>',
+                    '',
+                ].join('\n');
+                content = `${content.slice(0, closeDictIdx)}${urlTypesXml}${content.slice(closeDictIdx)}`;
+            }
+        }
         fs.writeFileSync(plistPath, content, 'utf8');
         summary.infoPlistPaths.push(plistPath);
     }

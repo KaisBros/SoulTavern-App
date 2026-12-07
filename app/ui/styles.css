@@ -284,6 +284,19 @@ h1 {
   margin: 8px 0 14px;
 }
 
+.btn-discord-native {
+  margin-bottom: 10px;
+}
+
+.btn-discord.btn-browser-alt {
+  background: rgba(88, 101, 242, 0.16);
+  border: 1px solid rgba(88, 101, 242, 0.58);
+  box-shadow: none;
+}
+.btn-discord.btn-browser-alt:hover {
+  background: rgba(88, 101, 242, 0.28);
+}
+
 .btn-direct {
   display: inline-flex;
   align-items: center;

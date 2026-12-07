@@ -10,15 +10,46 @@ use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
 use tauri::{Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
+fn dispatch_open_external_url<R: Runtime>(app: tauri::AppHandle<R>, target: String) {
+    #[cfg(target_os = "ios")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = app_clone.opener().open_url(&target, None::<&str>);
+        });
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // Spawn off the WebView UI thread: on Android, `shouldOverrideUrlLoading` runs on
+        // the Main UI thread while `opener().open_url()` dispatches through `MainPipe` and
+        // awaits the UI Looper, so calling it synchronously would self-deadlock.
+        std::thread::spawn(move || {
+            let _ = app.opener().open_url(&target, None::<&str>);
+        });
+    }
+}
+
 #[tauri::command]
 async fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
     let trimmed = url.trim().to_string();
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err("Only http:// and https:// URLs are permitted".to_string());
     }
-    app.opener()
-        .open_url(&trimmed, None::<&str>)
-        .map_err(|err| err.to_string())
+    #[cfg(target_os = "ios")]
+    {
+        let app_clone = app.clone();
+        return app
+            .run_on_main_thread(move || {
+                let _ = app_clone.opener().open_url(&trimmed, None::<&str>);
+            })
+            .map_err(|err| err.to_string());
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        app.opener()
+            .open_url(&trimmed, None::<&str>)
+            .map_err(|err| err.to_string())
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -99,6 +130,9 @@ fn resolve_ios_download_destination(
 fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("launcher-nav")
         .on_navigation(|webview, url| {
+            if url.scheme() == "soultavern" {
+                return false;
+            }
             if url.path() == "/__tauri_launcher" {
                 let logged_out = url.query().unwrap_or("").contains("logged_out=1");
                 let suffix = if logged_out {
@@ -124,10 +158,7 @@ fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
                 if let Some((_, raw_target)) = url.query_pairs().find(|(k, _)| k == "url") {
                     let target = raw_target.trim().to_string();
                     if target.starts_with("http://") || target.starts_with("https://") {
-                        let app = webview.app_handle().clone();
-                        std::thread::spawn(move || {
-                            let _ = app.opener().open_url(&target, None::<&str>);
-                        });
+                        dispatch_open_external_url(webview.app_handle().clone(), target);
                     }
                 }
                 return false;
@@ -135,14 +166,7 @@ fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
             if (url.scheme() == "http" || url.scheme() == "https")
                 && (url.path() == "/downloads" || url.path().starts_with("/downloads/"))
             {
-                // Spawn off the WebView UI thread: on Android, `shouldOverrideUrlLoading` runs on
-                // the Main UI thread while `opener().open_url()` dispatches through `MainPipe` and
-                // awaits the UI Looper, so calling it synchronously would self-deadlock.
-                let app = webview.app_handle().clone();
-                let target = url.as_str().to_string();
-                std::thread::spawn(move || {
-                    let _ = app.opener().open_url(&target, None::<&str>);
-                });
+                dispatch_open_external_url(webview.app_handle().clone(), url.as_str().to_string());
                 return false;
             }
             true
