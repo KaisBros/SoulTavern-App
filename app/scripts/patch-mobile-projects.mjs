@@ -35,21 +35,88 @@ function walkDirs(dir, predicate, results = []) {
 function buildMainActivityKotlin(packageName) {
     return `package ${packageName}
 
+import android.app.DownloadManager
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
 
 class MainActivity : TauriActivity() {
+    override val handleBackNavigation: Boolean = false
     private var activeWebView: WebView? = null
+
+    private class AndroidBlobDownloader(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun saveBase64File(base64Data: String, rawFileName: String, rawMimeType: String): Boolean {
+            if (base64Data.isBlank() || base64Data.length > 90_000_000) return false
+            return runCatching {
+                val commaIdx = base64Data.indexOf(',')
+                val cleanBase64 = if (base64Data.startsWith("data:") && commaIdx >= 0) {
+                    base64Data.substring(commaIdx + 1)
+                } else {
+                    base64Data
+                }
+                val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+                val safeName = File(rawFileName.ifBlank { "soultavern-export" })
+                    .name
+                    .replace(Regex("[^a-zA-Z0-9._() -]"), "_")
+                    .trim()
+                    .trimStart('.')
+                    .ifBlank { "soultavern-export" }
+                val mime = rawMimeType.ifBlank { "application/octet-stream" }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val resolver = activity.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: return@runCatching false
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    } ?: return@runCatching false
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } else {
+                    val dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                        ?: activity.filesDir
+                    if (!dir.exists()) dir.mkdirs()
+                    File(dir, safeName).writeBytes(bytes)
+                }
+
+                activity.runOnUiThread {
+                    Toast.makeText(
+                        activity.applicationContext,
+                        "Đã lưu tệp: $safeName (Thư mục Tải xuống)",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                true
+            }.getOrDefault(false)
+        }
+    }
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,13 +197,46 @@ class MainActivity : TauriActivity() {
             displayZoomControls = false
         }
 
-        webView.setDownloadListener { url, _, _, _, _ ->
+        webView.addJavascriptInterface(AndroidBlobDownloader(this), "__STAndroidDownloader")
+
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
             if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
-                runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val enqueued = runCatching {
+                    val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                        .ifBlank { "soultavern-download" }
+                    val request = DownloadManager.Request(Uri.parse(url)).apply {
+                        setTitle(fileName)
+                        setDescription("SoulTavern đang tải tệp xuống")
+                        if (!mimetype.isNullOrBlank()) {
+                            setMimeType(mimetype)
+                        }
+                        val cookie = CookieManager.getInstance().getCookie(url)
+                        if (!cookie.isNullOrBlank()) {
+                            addRequestHeader("Cookie", cookie)
+                        }
+                        if (!userAgent.isNullOrBlank()) {
+                            addRequestHeader("User-Agent", userAgent)
+                        }
+                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                     }
-                    startActivity(intent)
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.enqueue(request)
+                    Toast.makeText(
+                        applicationContext,
+                        "Đang tải tệp về thư mục Tải xuống: $fileName",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    true
+                }.getOrDefault(false)
+
+                if (!enqueued) {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    }
                 }
             }
         }
@@ -147,6 +247,20 @@ class MainActivity : TauriActivity() {
 
 function patchAndroidManifestXml(xml) {
     let next = String(xml || '');
+
+    // Idempotently ensure microphone permissions + optional hardware feature for SillyTavern voice STT
+    const manifestEntries = [
+        '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+        '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+        '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
+    ];
+    const missingEntries = manifestEntries.filter((entry) => {
+        const nameMatch = entry.match(/android:name="([^"]+)"/);
+        return nameMatch ? !next.includes(nameMatch[1]) : false;
+    });
+    if (missingEntries.length > 0 && /<application\b/.test(next)) {
+        next = next.replace(/<application\b/, `${missingEntries.join('\n    ')}\n    <application`);
+    }
 
     // Ensure GPU hardware acceleration & largeHeap are enabled on <application> without altering usesCleartextTraffic
     next = next.replace(/<application\b([^>]*)>/, (match, attrs) => {
@@ -352,6 +466,28 @@ export function patchIosProject(appDir) {
         content = upsertPlistKey(content, 'UIRequiresFullScreen', '<false/>');
         content = upsertPlistKey(content, 'ITSAppUsesNonExemptEncryption', '<false/>');
         content = upsertPlistKey(content, 'CADisableMinimumFrameDurationOnPhone', '<true/>');
+        content = upsertPlistKey(
+            content,
+            'NSCameraUsageDescription',
+            '<string>Cho phép SoulTavern chụp ảnh hoặc quay video khi bạn chọn đính kèm trực tiếp.</string>',
+        );
+        content = upsertPlistKey(
+            content,
+            'NSMicrophoneUsageDescription',
+            '<string>Cho phép SoulTavern sử dụng micro cho tính năng nhập liệu giọng nói trong cuộc trò chuyện.</string>',
+        );
+        content = upsertPlistKey(
+            content,
+            'NSPhotoLibraryUsageDescription',
+            '<string>Cho phép SoulTavern chọn ảnh nhân vật, hình nền hoặc tệp đính kèm từ thư viện của bạn.</string>',
+        );
+        content = upsertPlistKey(
+            content,
+            'NSPhotoLibraryAddUsageDescription',
+            '<string>Cho phép SoulTavern lưu ảnh thẻ nhân vật và tệp xuất ra thư viện của bạn.</string>',
+        );
+        content = upsertPlistKey(content, 'UIFileSharingEnabled', '<true/>');
+        content = upsertPlistKey(content, 'LSSupportsOpeningDocumentsInPlace', '<true/>');
         fs.writeFileSync(plistPath, content, 'utf8');
         summary.infoPlistPaths.push(plistPath);
     }
