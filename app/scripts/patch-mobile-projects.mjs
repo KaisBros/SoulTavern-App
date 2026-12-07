@@ -35,7 +35,9 @@ function walkDirs(dir, predicate, results = []) {
 function buildMainActivityKotlin(packageName) {
     return `package ${packageName}
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -126,6 +128,17 @@ class MainActivity : TauriActivity() {
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
+        }
+
+        webView.setDownloadListener { url, _, _, _, _ ->
+            if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
+            }
         }
     }
 }

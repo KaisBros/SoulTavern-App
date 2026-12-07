@@ -89,7 +89,7 @@ export function runSyncUrl() {
         }
     } catch {}
 
-    let clientVersion = syncedVersion || '1.0.7';
+    let clientVersion = syncedVersion || '1.0.8';
     try {
         if (fs.existsSync(pkgJsonPath)) {
             const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));

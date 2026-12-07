@@ -4,13 +4,13 @@ use tauri::{Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    let trimmed = url.trim();
+async fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err("Only http:// and https:// URLs are permitted".to_string());
     }
     app.opener()
-        .open_url(trimmed, None::<&str>)
+        .open_url(&trimmed, None::<&str>)
         .map_err(|err| err.to_string())
 }
 
@@ -47,10 +47,14 @@ fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
             if (url.scheme() == "http" || url.scheme() == "https")
                 && (url.path() == "/downloads" || url.path().starts_with("/downloads/"))
             {
-                let _ = webview
-                    .app_handle()
-                    .opener()
-                    .open_url(url.as_str(), None::<&str>);
+                // Spawn off the WebView UI thread: on Android, `shouldOverrideUrlLoading` runs on
+                // the Main UI thread while `opener().open_url()` dispatches through `MainPipe` and
+                // awaits the UI Looper, so calling it synchronously would self-deadlock.
+                let app = webview.app_handle().clone();
+                let target = url.as_str().to_string();
+                std::thread::spawn(move || {
+                    let _ = app.opener().open_url(&target, None::<&str>);
+                });
                 return false;
             }
             true

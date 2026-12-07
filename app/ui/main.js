@@ -23,7 +23,7 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.7').trim() || '1.0.7';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.8').trim() || '1.0.8';
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
@@ -453,6 +453,24 @@ function raceOfficialServers(
     });
 }
 
+function activateForcedUpdateLock(serverUrl, latestVersion) {
+    latestDownloadPageUrl = `${serverUrl}/downloads`;
+    forceUpdateRequired = true;
+    stopAutoConnect();
+    stopPolling();
+    if (updateBanner) updateBanner.hidden = true;
+    if (forceUpdateVer) {
+        forceUpdateVer.textContent = `v${CLIENT_VERSION} -> ${latestVersion}`;
+    }
+    if (forceUpdateDesc) {
+        forceUpdateDesc.textContent = `Phiên bản hiện tại (v${CLIENT_VERSION}) bắt buộc phải cập nhật lên ${latestVersion} để tiếp tục sử dụng ${BRAND_NAME}.`;
+    }
+    if (statusDot) statusDot.className = 'pulse-dot err';
+    if (statusTagText) statusTagText.textContent = 'UPDATE // REQUIRED';
+    showAlert('', '');
+    showOnlyPane(forceUpdatePane);
+}
+
 async function checkAppUpdateInBackground(serverUrl) {
     if (!isAllowedOfficialServerUrl(serverUrl)) return;
     const controller = new AbortController();
@@ -469,20 +487,7 @@ async function checkAppUpdateInBackground(serverUrl) {
             latestDownloadPageUrl = `${serverUrl}/downloads`;
             const forced = Boolean(catalog.forceUpdate || isForcedVersion(catalog.version));
             if (forced) {
-                forceUpdateRequired = true;
-                stopAutoConnect();
-                stopPolling();
-                updateBanner.hidden = true;
-                if (forceUpdateVer) {
-                    forceUpdateVer.textContent = `v${CLIENT_VERSION} -> ${catalog.version}`;
-                }
-                if (forceUpdateDesc) {
-                    forceUpdateDesc.textContent = `Phiên bản hiện tại (v${CLIENT_VERSION}) bắt buộc phải cập nhật lên ${catalog.version} để tiếp tục sử dụng ${BRAND_NAME}.`;
-                }
-                statusDot.className = 'pulse-dot err';
-                statusTagText.textContent = 'UPDATE // REQUIRED';
-                showAlert('', '');
-                showOnlyPane(forceUpdatePane);
+                activateForcedUpdateLock(serverUrl, catalog.version);
                 return;
             }
             forceUpdateRequired = false;
@@ -570,6 +575,17 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
                 `Không kết nối được tên miền chính (${primaryUrl}). Ứng dụng đã tự động chuyển sang máy chủ dự phòng chính thức: ${resolvedUrl}`,
                 true,
             );
+        }
+
+        const latestRel = resolvedData.latestRelease;
+        if (
+            latestRel &&
+            latestRel.version &&
+            isNewerVersion(latestRel.version, CLIENT_VERSION) &&
+            (latestRel.forceUpdate || isForcedVersion(latestRel.version))
+        ) {
+            activateForcedUpdateLock(resolvedUrl, latestRel.version);
+            return;
         }
 
         const autoTarget = getSavedAutoConnectTarget();
