@@ -68,22 +68,6 @@ enum WindowsInstallKind {
 }
 
 #[cfg(target_os = "windows")]
-fn is_dir_writable_probe(dir: &Path) -> bool {
-    let probe = dir.join(format!(".st-upd-probe-{}.tmp", std::process::id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn detect_windows_install_kind() -> WindowsInstallKind {
     match tauri::utils::platform::bundle_type() {
         Some(tauri::utils::config::BundleType::Nsis) => return WindowsInstallKind::Nsis,
@@ -91,38 +75,12 @@ fn detect_windows_install_kind() -> WindowsInstallKind {
         _ => {}
     }
 
-    let Ok(exe_path) = std::env::current_exe() else {
-        return WindowsInstallKind::Nsis;
-    };
-    let Some(exe_dir) = exe_path.parent() else {
-        return WindowsInstallKind::Nsis;
-    };
-
-    if exe_dir.join("uninstall.exe").is_file() {
-        return WindowsInstallKind::Nsis;
-    }
-
-    let file_name_lower = exe_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if file_name_lower.contains("portable") {
-        return WindowsInstallKind::Portable;
-    }
-
-    let dir_lower = exe_dir.to_string_lossy().to_ascii_lowercase();
-    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-        if let Ok(pf) = std::env::var(env_key) {
-            let pf_clean = pf.trim().to_ascii_lowercase();
-            if !pf_clean.is_empty() && dir_lower.starts_with(&pf_clean) {
-                return WindowsInstallKind::Msi;
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            if exe_dir.join("uninstall.exe").is_file() {
+                return WindowsInstallKind::Nsis;
             }
         }
-    }
-
-    if !is_dir_writable_probe(exe_dir) {
-        return WindowsInstallKind::Msi;
     }
 
     WindowsInstallKind::Portable
@@ -132,8 +90,11 @@ fn detect_windows_install_kind() -> WindowsInstallKind {
 fn cleanup_windows_portable_old_exe() {
     if let Ok(exe_path) = std::env::current_exe() {
         let old_bak = exe_path.with_extension("exe.old");
-        if old_bak.exists() {
-            let _ = std::fs::remove_file(&old_bak);
+        if old_bak.exists() && std::fs::remove_file(&old_bak).is_err() {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                let _ = std::fs::remove_file(&old_bak);
+            });
         }
     }
 }
@@ -380,10 +341,12 @@ async fn perform_desktop_update(
                 "Cập nhật hoàn tất! Đang tự khởi động lại ứng dụng...",
             );
 
-            let _ = std::process::Command::new(&current_exe).spawn();
+            std::process::Command::new(&current_exe)
+                .spawn()
+                .map_err(|err| format!("Đã cập nhật tệp Portable nhưng không thể tự mở lại ứng dụng: {err}"))?;
             let app_exit = app.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(80));
                 app_exit.exit(0);
             });
 

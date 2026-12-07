@@ -1,5 +1,6 @@
 const LEGACY_STORAGE_SERVER_URL = 'st_tauri_server_url_v1';
 const STORAGE_AUTOCONNECT = 'st_tauri_autoconnect_v1';
+const STORAGE_LAST_HEALTHY_SERVER = 'st_tauri_healthy_server_v1';
 const PRIMARY_HEAD_START_MS = 400;
 const PROBE_TIMEOUT_MS = 4500;
 
@@ -23,7 +24,7 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.1').trim() || '1.1.1';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.2').trim() || '1.1.2';
 const IS_IOS_DEVICE = /iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
 
 const ERROR_LABELS = {
@@ -101,6 +102,10 @@ function purgeUntrustedStorage() {
         if (savedAuto !== null && !isAllowedOfficialServerUrl(savedAuto)) {
             localStorage.removeItem(STORAGE_AUTOCONNECT);
         }
+        const savedHealthy = localStorage.getItem(STORAGE_LAST_HEALTHY_SERVER);
+        if (savedHealthy !== null && !isAllowedOfficialServerUrl(savedHealthy)) {
+            localStorage.removeItem(STORAGE_LAST_HEALTHY_SERVER);
+        }
     } catch {}
 }
 
@@ -114,6 +119,12 @@ function getActiveServerUrl() {
 }
 
 function getCandidateServerUrls() {
+    try {
+        const lastHealthy = normalizeServerUrl(localStorage.getItem(STORAGE_LAST_HEALTHY_SERVER) || '');
+        if (lastHealthy && OFFICIAL_SERVER_SET.has(lastHealthy)) {
+            return [lastHealthy, ...OFFICIAL_SERVER_URLS.filter((u) => u !== lastHealthy)];
+        }
+    } catch {}
     return [...OFFICIAL_SERVER_URLS];
 }
 
@@ -194,15 +205,21 @@ async function generateTicketPkce() {
     return { verifier, challenge, matchCode };
 }
 
+function getTauriInvoke() {
+    const fn = typeof window !== 'undefined' ? window.__TAURI__?.core?.invoke : null;
+    return typeof fn === 'function' ? fn.bind(window.__TAURI__.core) : null;
+}
+
 async function openExternalBrowser(url) {
     if (!isTrustedExternalOpenUrl(url)) return;
-    const bridge = window.__TAURI__;
-    if (bridge?.core?.invoke) {
+    const invoke = getTauriInvoke();
+    if (invoke) {
         try {
-            await bridge.core.invoke('open_system_browser', { url });
+            await invoke('open_system_browser', { url });
             return;
         } catch {}
     }
+    const bridge = typeof window !== 'undefined' ? window.__TAURI__ : null;
     if (bridge?.opener?.openUrl) {
         await bridge.opener.openUrl(url);
         return;
@@ -623,8 +640,11 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
         const resolvedData = winner.data;
         lastServerReachable = true;
         activeServerUrl = resolvedUrl;
+        try {
+            localStorage.setItem(STORAGE_LAST_HEALTHY_SERVER, resolvedUrl);
+        } catch {}
 
-        const usedFallback = resolvedUrl !== primaryUrl;
+        const usedFallback = resolvedUrl !== DEFAULT_SERVER_URL && resolvedUrl !== primaryUrl;
         termServerUrl.textContent = resolvedUrl;
         statusDot.className = 'pulse-dot ok';
         statusTagText.textContent = usedFallback ? 'BACKUP // ONLINE' : 'GATEWAY // ONLINE';
@@ -651,6 +671,10 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
         if (!latestRel) {
             latestRel = await fetchReleaseSummaryBeforeEnter(resolvedUrl, 2500);
             if (currentGen !== probeGeneration) return;
+        }
+        if (latestRel?.version) {
+            latestKnownRemoteVersion = latestRel.version;
+            latestDownloadPageUrl = `${resolvedUrl}/downloads`;
         }
         if (
             latestRel &&
@@ -853,38 +877,43 @@ window.addEventListener('st-apk-update', (ev) => {
 async function startSmartAutoUpdate({ fromRemoteSession = false } = {}) {
     const serverUrl = getActiveServerUrl();
     const fallbackUrl = latestDownloadPageUrl || `${serverUrl}/downloads`;
-    const cap = await resolveUpdateCapability();
-    if (!cap?.supported) {
-        await openExternalBrowser(fallbackUrl);
-        return;
-    }
-
     if (fromRemoteSession) {
         autoUpdateCameFromRemote = true;
     }
-    if (autoUpdateBackBtn) {
-        autoUpdateBackBtn.hidden = Boolean(forceUpdateRequired);
-    }
-    if (autoUpdateVer) {
-        autoUpdateVer.textContent = latestKnownRemoteVersion
-            ? `v${CLIENT_VERSION} -> ${latestKnownRemoteVersion}`
-            : `v${CLIENT_VERSION}`;
-    }
-    showAlert('', '');
-    showOnlyPane(autoUpdatePane);
+    try {
+        const cap = await resolveUpdateCapability();
+        if (!cap?.supported) {
+            if (forceUpdateRequired) {
+                showOnlyPane(forceUpdatePane);
+            } else if (!autoUpdateCameFromRemote) {
+                showOnlyPane(lastServerReachable ? readyPane : offlinePane);
+            }
+            await openExternalBrowser(fallbackUrl);
+            return;
+        }
 
-    if (autoUpdateInFlight) {
-        return;
-    }
-    autoUpdateInFlight = true;
-    updateAutoProgressUi({
-        percent: 2,
-        detail: 'Đang kết nối máy chủ để tải bản cập nhật chính thức...',
-        isError: false,
-    });
+        if (autoUpdateBackBtn) {
+            autoUpdateBackBtn.hidden = Boolean(forceUpdateRequired);
+        }
+        if (autoUpdateVer) {
+            autoUpdateVer.textContent = latestKnownRemoteVersion
+                ? `v${CLIENT_VERSION} -> ${latestKnownRemoteVersion}`
+                : `v${CLIENT_VERSION}`;
+        }
+        showAlert('', '');
+        showOnlyPane(autoUpdatePane);
 
-    if (cap.mode === 'android-apk') {
-        try {
+        if (autoUpdateInFlight) {
+            return;
+        }
+        autoUpdateInFlight = true;
+        updateAutoProgressUi({
+            percent: 2,
+            detail: 'Đang kết nối máy chủ để tải bản cập nhật chính thức...',
+            isError: false,
+        });
+
+        if (cap.mode === 'android-apk') {
             if (!latestReleaseAssets) {
                 await fetchReleaseSummaryBeforeEnter(serverUrl, 5000);
             }
@@ -909,26 +938,17 @@ async function startSmartAutoUpdate({ fromRemoteSession = false } = {}) {
                 autoUpdateInFlight = false;
                 await openExternalBrowser(fallbackUrl);
             }
-        } catch {
-            autoUpdateInFlight = false;
-            updateAutoProgressUi({
-                percent: 0,
-                detail: 'Không thể khởi tạo tải APK tự động. Vui lòng thử lại hoặc tải qua trình duyệt.',
-                isError: true,
-            });
+            return;
         }
-        return;
-    }
 
-    // Desktop auto-updater (Windows NSIS / MSI / Portable Ed25519, macOS .app, Linux AppImage)
-    const invoke = getTauriInvoke();
-    if (!invoke) {
-        autoUpdateInFlight = false;
-        await openExternalBrowser(fallbackUrl);
-        return;
-    }
+        // Desktop auto-updater (Windows NSIS / MSI / Portable Ed25519, macOS .app, Linux AppImage / DEB / RPM)
+        const invoke = getTauriInvoke();
+        if (!invoke) {
+            autoUpdateInFlight = false;
+            await openExternalBrowser(fallbackUrl);
+            return;
+        }
 
-    try {
         if (!desktopUpdateUnlisten && window.__TAURI__?.event?.listen) {
             desktopUpdateUnlisten = await window.__TAURI__.event.listen('st-desktop-update', (event) => {
                 const p = event?.payload || {};
@@ -953,6 +973,10 @@ async function startSmartAutoUpdate({ fromRemoteSession = false } = {}) {
         }
     } catch (err) {
         autoUpdateInFlight = false;
+        showOnlyPane(autoUpdatePane);
+        if (autoUpdateBackBtn) {
+            autoUpdateBackBtn.hidden = Boolean(forceUpdateRequired);
+        }
         const msg = typeof err === 'string' ? err : (err?.message || 'Không thể cài đặt tự động.');
         updateAutoProgressUi({
             percent: 0,
