@@ -1,8 +1,7 @@
-#[cfg(target_os = "ios")]
+#[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
 use std::collections::HashMap;
-#[cfg(target_os = "ios")]
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "ios")]
+#[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::plugin::TauriPlugin;
@@ -10,13 +9,22 @@ use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
 use tauri::{Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn dispatch_open_external_url_main_thread<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    target: String,
+) -> Result<(), String> {
+    let app_clone = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = app_clone.opener().open_url(&target, None::<&str>);
+    })
+    .map_err(|err| err.to_string())
+}
+
 fn dispatch_open_external_url<R: Runtime>(app: tauri::AppHandle<R>, target: String) {
     #[cfg(target_os = "ios")]
     {
-        let app_clone = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let _ = app_clone.opener().open_url(&target, None::<&str>);
-        });
+        let _ = dispatch_open_external_url_main_thread(app, target);
     }
     #[cfg(not(target_os = "ios"))]
     {
@@ -37,12 +45,7 @@ async fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), S
     }
     #[cfg(target_os = "ios")]
     {
-        let app_clone = app.clone();
-        return app
-            .run_on_main_thread(move || {
-                let _ = app_clone.opener().open_url(&trimmed, None::<&str>);
-            })
-            .map_err(|err| err.to_string());
+        return dispatch_open_external_url_main_thread(app, trimmed);
     }
     #[cfg(not(target_os = "ios"))]
     {
@@ -52,7 +55,7 @@ async fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), S
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 fn sanitize_ios_download_name(raw_name: &str) -> String {
     let base = Path::new(raw_name)
         .file_name()
@@ -76,7 +79,43 @@ fn sanitize_ios_download_name(raw_name: &str) -> String {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn resolve_unique_download_in_dir(docs_dir: &Path, current_dest: &Path) -> (PathBuf, String) {
+    let raw_name = current_dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("soultavern-export");
+    let safe_name = sanitize_ios_download_name(raw_name);
+    let mut candidate = docs_dir.join(&safe_name);
+
+    let (stem, ext) = {
+        let path_ref = Path::new(&safe_name);
+        let stem_owned = path_ref
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("soultavern-export")
+            .to_string();
+        let ext_owned = path_ref
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        (stem_owned, ext_owned)
+    };
+
+    let mut counter: u32 = 1;
+    let mut final_name = safe_name;
+    while candidate.exists() && counter < 10_000 {
+        final_name = format!("{stem} ({counter}){ext}");
+        candidate = docs_dir.join(&final_name);
+        counter += 1;
+    }
+    (candidate, final_name)
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 fn resolve_ios_download_destination(
     app: &tauri::AppHandle,
     current_dest: &Path,
@@ -87,37 +126,55 @@ fn resolve_ios_download_destination(
         .or_else(|_| app.path().app_local_data_dir())
         .ok()?;
     let _ = std::fs::create_dir_all(&docs_dir);
-
-    let raw_name = current_dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("soultavern-export");
-    let safe_name = sanitize_ios_download_name(raw_name);
-    let mut candidate = docs_dir.join(&safe_name);
-
-    let path_ref = Path::new(&safe_name);
-    let stem = path_ref
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("soultavern-export");
-    let ext = path_ref
-        .extension()
-        .and_then(|e| e.to_str())
-        .filter(|e| !e.is_empty())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-
-    let mut counter: u32 = 1;
-    let mut final_name = safe_name;
-    while candidate.exists() && counter < 10_000 {
-        final_name = format!("{stem} ({counter}){ext}");
-        candidate = docs_dir.join(&final_name);
-        counter += 1;
-    }
-    Some((candidate, final_name))
+    Some(resolve_unique_download_in_dir(&docs_dir, current_dest))
 }
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn handle_ios_download_event(
+    webview: &tauri::Webview,
+    event: DownloadEvent<'_>,
+    ios_pending_names: &Arc<Mutex<HashMap<String, String>>>,
+) {
+    match event {
+        DownloadEvent::Requested {
+            url, destination, ..
+        } => {
+            if let Some((target_path, final_name)) =
+                resolve_ios_download_destination(webview.app_handle(), destination)
+            {
+                *destination = target_path;
+                if let Ok(mut map) = ios_pending_names.lock() {
+                    map.insert(url.as_str().to_string(), final_name);
+                }
+            }
+        }
+        DownloadEvent::Finished {
+            url, path, success, ..
+        } => {
+            let tracked = ios_pending_names
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(url.as_str()));
+            if success {
+                let file_name = tracked
+                    .or_else(|| {
+                        path.as_ref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| "soultavern-export".to_string());
+                if let Ok(escaped) = serde_json::to_string(&file_name) {
+                    let js = format!(
+                        "window.dispatchEvent(new CustomEvent('st-native-download-done', {{ detail: {{ fileName: {escaped} }} }}));"
+                    );
+                    let _ = webview.eval(&js);
+                }
+            }
+        }
+        _ => {}
+    }
+}
 /// Intercepts special remote gateway routes inside the WebView:
 /// - `/__tauri_launcher`: cleanly returns the WebView to the locked embedded
 ///   local launcher screen on all 5 OSes (e.g. on logout or reconnect).
@@ -195,62 +252,12 @@ pub fn run() {
             let builder = WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?;
             builder
                 .on_download(move |webview, event| {
-                    #[cfg(not(target_os = "ios"))]
-                    let _ = &webview;
+                    #[cfg(target_os = "ios")]
+                    handle_ios_download_event(&webview, event, &ios_pending_names);
 
-                    match event {
-                        DownloadEvent::Requested {
-                            #[cfg(target_os = "ios")]
-                            url,
-                            #[cfg(target_os = "ios")]
-                            destination,
-                            ..
-                        } => {
-                            #[cfg(target_os = "ios")]
-                            if let Some((target_path, final_name)) =
-                                resolve_ios_download_destination(webview.app_handle(), destination)
-                            {
-                                *destination = target_path;
-                                if let Ok(mut map) = ios_pending_names.lock() {
-                                    map.insert(url.as_str().to_string(), final_name);
-                                }
-                            }
-                        }
-                        DownloadEvent::Finished {
-                            #[cfg(target_os = "ios")]
-                            url,
-                            #[cfg(target_os = "ios")]
-                            path,
-                            #[cfg(target_os = "ios")]
-                            success,
-                            ..
-                        } => {
-                            #[cfg(target_os = "ios")]
-                            {
-                                let tracked = ios_pending_names
-                                    .lock()
-                                    .ok()
-                                    .and_then(|mut map| map.remove(url.as_str()));
-                                if success {
-                                    let file_name = tracked
-                                        .or_else(|| {
-                                            path.as_ref()
-                                                .and_then(|p| p.file_name())
-                                                .and_then(|n| n.to_str())
-                                                .map(|s| s.to_string())
-                                        })
-                                        .unwrap_or_else(|| "soultavern-export".to_string());
-                                    if let Ok(escaped) = serde_json::to_string(&file_name) {
-                                        let js = format!(
-                                            "window.dispatchEvent(new CustomEvent('st-native-download-done', {{ detail: {{ fileName: {escaped} }} }}));"
-                                        );
-                                        let _ = webview.eval(&js);
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+                    #[cfg(not(target_os = "ios"))]
+                    let _ = (&webview, &event);
+
                     true
                 })
                 .build()?;
@@ -260,4 +267,33 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![open_system_browser])
         .run(tauri::generate_context!())
         .expect("error while running SillyTavern client");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ios_download_helpers_sanitize_and_deduplicate_cleanly() {
+        assert_eq!(sanitize_ios_download_name(".."), "soultavern-export");
+        assert_eq!(
+            sanitize_ios_download_name("character:card?.png"),
+            "character_card_.png"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("st-ios-dl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+
+        let src = PathBuf::from("/tmp/Preset_v1.json");
+        let (first_path, first_name) = resolve_unique_download_in_dir(&tmp, &src);
+        assert_eq!(first_name, "Preset_v1.json");
+        std::fs::write(&first_path, b"{}").expect("write first");
+
+        let (second_path, second_name) = resolve_unique_download_in_dir(&tmp, &src);
+        assert_eq!(second_name, "Preset_v1 (1).json");
+        assert_eq!(second_path, tmp.join("Preset_v1 (1).json"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
