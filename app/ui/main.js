@@ -260,6 +260,8 @@ const readyPane = document.getElementById('readyPane');
 const browserLoginBtn = document.getElementById('browserLoginBtn');
 const directWebviewBtn = document.getElementById('directWebviewBtn');
 const appRegCodeGroup = document.getElementById('appRegCodeGroup');
+const appRegCodeLabel = document.getElementById('appRegCodeLabel');
+const appRegCodeHint = document.getElementById('appRegCodeHint');
 const appRegCodeInput = document.getElementById('appRegCodeInput');
 const ticketPane = document.getElementById('ticketPane');
 const matchCodeDisplay = document.getElementById('matchCodeDisplay');
@@ -695,7 +697,19 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
         }
 
         if (appRegCodeGroup) {
-            appRegCodeGroup.hidden = !Boolean(resolvedData.registrationCodeEnabled);
+            const isOptional = Boolean(resolvedData.registrationCodeOptional);
+            appRegCodeGroup.hidden = !Boolean(resolvedData.registrationCodeEnabled || isOptional);
+            if (appRegCodeLabel?.firstChild && appRegCodeHint) {
+                appRegCodeLabel.firstChild.textContent = isOptional ? '// MÃ MỜI / MÃ VIP ' : '// MÃ ĐĂNG KÝ ';
+                appRegCodeHint.textContent = isOptional
+                    ? '(tùy chọn — bỏ trống để đăng ký Free)'
+                    : '(bắt buộc khi tạo tài khoản mới)';
+            }
+            if (appRegCodeInput) {
+                appRegCodeInput.placeholder = isOptional
+                    ? 'Có mã mời VIP tân thủ? Nhập tại đây hoặc bỏ trống...'
+                    : 'Đã có tài khoản? Bỏ trống ô này...';
+            }
         }
 
         const autoTarget = getSavedAutoConnectTarget();
