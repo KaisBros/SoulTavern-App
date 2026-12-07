@@ -324,6 +324,64 @@ h1 {
   color: #6a83a2;
 }
 
+.auto-update-pane {
+  text-align: center;
+  padding: 6px 2px 2px;
+}
+.auto-update-badge {
+  display: inline-block;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--ok);
+  background: rgba(56, 248, 157, 0.12);
+  border: 1px solid rgba(56, 248, 157, 0.45);
+  padding: 4px 10px;
+  margin-bottom: 8px;
+}
+.auto-update-ver {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #ffffff;
+  margin-bottom: 14px;
+}
+.upd-progress-track {
+  width: 100%;
+  height: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+.upd-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--cyan) 0%, var(--ok) 100%);
+  box-shadow: 0 0 14px rgba(56, 248, 157, 0.45);
+  transition: width 0.18s ease;
+}
+.upd-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.74rem;
+  color: var(--cyan);
+  margin-bottom: 12px;
+}
+.auto-update-desc {
+  font-size: 0.83rem;
+  color: #cfe4fb;
+  line-height: 1.5;
+  margin-bottom: 14px;
+}
+.auto-update-pane button + button,
+.force-update-pane button + button {
+  margin-top: 8px;
+}
+
 .btn-discord.btn-browser-alt {
   background: rgba(88, 101, 242, 0.16);
   border: 1px solid rgba(88, 101, 242, 0.58);
@@ -474,6 +532,63 @@ h1 {
 .btn-danger:hover {
   transform: translateY(-1px);
   box-shadow: 0 0 28px rgba(255, 59, 92, 0.54);
+}
+
+/* In-App Auto-Update Progress Pane */
+.auto-update-pane {
+  padding: 16px;
+  background: rgba(0, 240, 255, 0.05);
+  border: 1px solid rgba(0, 240, 255, 0.34);
+  border-top: 2px solid var(--cyan);
+}
+.auto-update-badge {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+}
+.auto-update-ver {
+  display: inline-block;
+  margin: 10px 0 12px;
+  padding: 4px 12px;
+  background: rgba(0, 240, 255, 0.12);
+  border: 1px solid rgba(0, 240, 255, 0.42);
+  color: #dffbff;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.upd-progress-track {
+  width: 100%;
+  height: 10px;
+  background: rgba(4, 7, 13, 0.92);
+  border: 1px solid rgba(0, 240, 255, 0.36);
+  overflow: hidden;
+  position: relative;
+}
+.upd-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #00f0ff 0%, #3b82f6 65%, #22d3ee 100%);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.55);
+  transition: width 0.18s ease-out;
+}
+.upd-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 7px 0 10px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.76rem;
+  color: #a9d5ee;
+}
+.auto-update-desc {
+  font-size: 0.83rem;
+  color: #d7ecfb;
+  line-height: 1.54;
+  margin-bottom: 13px;
 }
 
 [hidden] { display: none !important; }

@@ -45,6 +45,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
@@ -54,14 +55,102 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation: Boolean = false
     private var activeWebView: WebView? = null
+    private var pendingInstallApkFile: File? = null
+    private val apkDownloadInFlight = AtomicBoolean(false)
+
+    private fun dispatchApkUpdateEvent(
+        state: String,
+        percent: Int,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        detail: String,
+    ) {
+        val payload = JSONObject().apply {
+            put("state", state)
+            put("percent", percent)
+            put("downloadedBytes", downloadedBytes)
+            put("totalBytes", totalBytes)
+            put("detail", detail)
+        }
+        runOnUiThread {
+            runCatching {
+                activeWebView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('st-apk-update', { detail: $payload }));",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun launchApkPackageInstaller(apkFile: File) {
+        if (!apkFile.isFile || apkFile.length() < 1_000_000L) {
+            dispatchApkUpdateEvent("error", 0, 0L, 0L, "Gói APK tải về không hợp lệ hoặc bị gián đoạn.")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
+            dispatchApkUpdateEvent(
+                "needs_permission",
+                99,
+                apkFile.length(),
+                apkFile.length(),
+                "Vui lòng bật cho phép cài đặt bản cập nhật từ SoulTavern rồi nhấn Quay lại để cài ngay.",
+            )
+            val permok = runCatching {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(permIntent)
+                true
+            }.getOrDefault(false)
+            if (!permok) {
+                pendingInstallApkFile = null
+                dispatchApkUpdateEvent("error", 0, 0L, 0L, "Không thể mở cài đặt quyền cập nhật trên thiết bị này.")
+            }
+            return
+        }
+
+        pendingInstallApkFile = null
+        val launched = runCatching {
+            val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            true
+        }.getOrDefault(false)
+
+        if (launched) {
+            dispatchApkUpdateEvent(
+                "installer_launched",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Đã mở trình cập nhật Android. Nhấn Cập nhật để nâng cấp đè giữ nguyên dữ liệu!",
+            )
+        } else {
+            dispatchApkUpdateEvent("error", 0, 0L, 0L, "Không thể khởi chạy trình cài đặt gói của Android.")
+        }
+    }
 
     private class AndroidBlobDownloader(private val activity: MainActivity) {
         @JavascriptInterface
@@ -131,6 +220,134 @@ class MainActivity : TauriActivity() {
                 true
             }.getOrDefault(false)
         }
+
+        @JavascriptInterface
+        fun startInAppApkUpdate(arm64Url: String, armv7Url: String): Boolean {
+            val prefersArm64 = (Build.SUPPORTED_ABIS ?: emptyArray()).any {
+                it.contains("arm64", ignoreCase = true) || it.contains("aarch64", ignoreCase = true)
+            }
+            val chosenUrl = (if (prefersArm64) arm64Url.ifBlank { armv7Url } else armv7Url.ifBlank { arm64Url }).trim()
+            if (!chosenUrl.startsWith("https://") && !chosenUrl.startsWith("http://")) return false
+            if (!activity.apkDownloadInFlight.compareAndSet(false, true)) return true
+
+            Thread {
+                try {
+                    activity.dispatchApkUpdateEvent(
+                        "checking",
+                        2,
+                        0L,
+                        0L,
+                        "Đang kết nối máy chủ tải gói cập nhật Android...",
+                    )
+                    val updatesDir = File(activity.cacheDir, "updates")
+                    if (!updatesDir.exists()) updatesDir.mkdirs()
+                    val partFile = File(updatesDir, "SoulTavern_update.apk.part")
+                    val finalFile = File(updatesDir, "SoulTavern_update.apk")
+                    if (partFile.exists()) partFile.delete()
+
+                    var currentUrl = chosenUrl
+                    var conn: HttpURLConnection? = null
+                    var redirects = 0
+                    while (redirects <= 5) {
+                        val candidate = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            setRequestProperty("User-Agent", "SoulTavern-Android-Updater")
+                            setRequestProperty("Accept", "application/octet-stream,*/*")
+                        }
+                        val code = candidate.responseCode
+                        if (code in listOf(301, 302, 303, 307, 308)) {
+                            val loc = candidate.getHeaderField("Location")?.trim().orEmpty()
+                            candidate.disconnect()
+                            if (loc.isBlank()) throw IllegalStateException("Redirect missing Location")
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            redirects += 1
+                            continue
+                        }
+                        conn = candidate
+                        break
+                    }
+
+                    val activeConn = conn ?: throw IllegalStateException("Too many redirects")
+                    try {
+                        if (activeConn.responseCode !in 200..299) {
+                            throw IllegalStateException("HTTP \${activeConn.responseCode}")
+                        }
+                        val totalBytes = activeConn.contentLengthLong.coerceAtLeast(0L)
+                        var downloaded = 0L
+                        var lastEmitAt = 0L
+                        activeConn.inputStream.use { input ->
+                            FileOutputStream(partFile).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    output.write(buf, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmitAt >= 120L) {
+                                        lastEmitAt = now
+                                        val pct = if (totalBytes > 0L) {
+                                            ((downloaded * 96L) / totalBytes).toInt().coerceIn(3, 96)
+                                        } else {
+                                            50
+                                        }
+                                        activity.dispatchApkUpdateEvent(
+                                            "downloading",
+                                            pct,
+                                            downloaded,
+                                            totalBytes,
+                                            "Đang tải bản cập nhật APK trực tiếp trong ứng dụng...",
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+
+                        if (partFile.length() < 1_000_000L) {
+                            throw IllegalStateException("APK size too small (\${partFile.length()} bytes)")
+                        }
+                        val magic = ByteArray(4)
+                        val magicRead = FileInputStream(partFile).use { it.read(magic) }
+                        if (
+                            magicRead < 4 ||
+                            magic[0] != 0x50.toByte() ||
+                            magic[1] != 0x4B.toByte() ||
+                            magic[2] != 0x03.toByte() ||
+                            magic[3] != 0x04.toByte()
+                        ) {
+                            throw IllegalStateException("Invalid APK signature header")
+                        }
+
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!partFile.renameTo(finalFile)) {
+                            partFile.copyTo(finalFile, overwrite = true)
+                            partFile.delete()
+                        }
+
+                        activity.runOnUiThread {
+                            activity.launchApkPackageInstaller(finalFile)
+                        }
+                    } finally {
+                        activeConn.disconnect()
+                    }
+                } catch (err: Throwable) {
+                    val errMsg = err.message ?: "network"
+                    activity.dispatchApkUpdateEvent(
+                        "error",
+                        0,
+                        0L,
+                        0L,
+                        "Tải tự động thất bại ($errMsg). Bạn có thể nhấn Tải qua trình duyệt.",
+                    )
+                } finally {
+                    activity.apkDownloadInFlight.set(false)
+                }
+            }.start()
+            return true
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -194,6 +411,19 @@ class MainActivity : TauriActivity() {
                 "window.dispatchEvent(new CustomEvent('st-app-resumed'));",
                 null,
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val pending = pendingInstallApkFile
+        if (
+            pending != null &&
+            pending.isFile &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())
+        ) {
+            pendingInstallApkFile = null
+            launchApkPackageInstaller(pending)
         }
     }
 
@@ -284,10 +514,11 @@ class MainActivity : TauriActivity() {
 function patchAndroidManifestXml(xml) {
     let next = String(xml || '');
 
-    // Idempotently ensure microphone permissions + optional hardware feature for SillyTavern voice STT
+    // Idempotently ensure microphone + in-app APK update permissions for Android
     const manifestEntries = [
         '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
         '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+        '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
     ];
     const missingEntries = manifestEntries.filter((entry) => {
@@ -352,6 +583,22 @@ function patchAndroidManifestXml(xml) {
         next = next.replace(/(<activity\b[^>]*MainActivity[^>]*>)/s, `$1\n${deepLinkFilter}`);
     }
 
+    // Register FileProvider so in-app APK auto-updater can hand content:// URI to Android PackageInstaller
+    if (!next.includes('androidx.core.content.FileProvider')) {
+        const providerXml = [
+            '        <provider',
+            '            android:name="androidx.core.content.FileProvider"',
+            '            android:authorities="${applicationId}.fileprovider"',
+            '            android:exported="false"',
+            '            android:grantUriPermissions="true">',
+            '            <meta-data',
+            '                android:name="android.support.FILE_PROVIDER_PATHS"',
+            '                android:resource="@xml/st_file_paths" />',
+            '        </provider>',
+        ].join('\n');
+        next = next.replace(/<\/application>/, `${providerXml}\n    </application>`);
+    }
+
     return next;
 }
 
@@ -370,6 +617,7 @@ function patchAndroidThemeXml(xml) {
             `$1\n        <item name="android:windowBackground">${DARK_BG_HEX}</item>`,
         );
     }
+
     return next;
 }
 
@@ -429,6 +677,20 @@ export function patchAndroidProject(appDir) {
     }
 
     if (fs.existsSync(resDir)) {
+        const xmlDir = path.join(resDir, 'xml');
+        fs.mkdirSync(xmlDir, { recursive: true });
+        fs.writeFileSync(
+            path.join(xmlDir, 'st_file_paths.xml'),
+            [
+                '<?xml version="1.0" encoding="utf-8"?>',
+                '<paths>',
+                '    <cache-path name="st_apk_updates" path="updates/" />',
+                '</paths>',
+                '',
+            ].join('\n'),
+            'utf8',
+        );
+
         const valuesBgPath = path.join(resDir, 'values', 'ic_launcher_background.xml');
         if (fs.existsSync(valuesBgPath)) {
             fs.writeFileSync(

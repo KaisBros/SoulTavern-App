@@ -6,8 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::plugin::TauriPlugin;
 use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::Emitter;
 use tauri::{Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri_plugin_updater::UpdaterExt;
 
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 fn dispatch_open_external_url_main_thread<R: Runtime>(
@@ -52,6 +56,405 @@ async fn open_system_browser(app: tauri::AppHandle, url: String) -> Result<(), S
         app.opener()
             .open_url(&trimmed, None::<&str>)
             .map_err(|err| err.to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsInstallKind {
+    Nsis,
+    Msi,
+    Portable,
+}
+
+#[cfg(target_os = "windows")]
+fn is_dir_writable_probe(dir: &Path) -> bool {
+    let probe = dir.join(format!(".st-upd-probe-{}.tmp", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_install_kind() -> WindowsInstallKind {
+    match tauri::utils::platform::bundle_type() {
+        Some(tauri::utils::config::BundleType::Nsis) => return WindowsInstallKind::Nsis,
+        Some(tauri::utils::config::BundleType::Msi) => return WindowsInstallKind::Msi,
+        _ => {}
+    }
+
+    let Ok(exe_path) = std::env::current_exe() else {
+        return WindowsInstallKind::Nsis;
+    };
+    let Some(exe_dir) = exe_path.parent() else {
+        return WindowsInstallKind::Nsis;
+    };
+
+    if exe_dir.join("uninstall.exe").is_file() {
+        return WindowsInstallKind::Nsis;
+    }
+
+    let file_name_lower = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name_lower.contains("portable") {
+        return WindowsInstallKind::Portable;
+    }
+
+    let dir_lower = exe_dir.to_string_lossy().to_ascii_lowercase();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Ok(pf) = std::env::var(env_key) {
+            let pf_clean = pf.trim().to_ascii_lowercase();
+            if !pf_clean.is_empty() && dir_lower.starts_with(&pf_clean) {
+                return WindowsInstallKind::Msi;
+            }
+        }
+    }
+
+    if !is_dir_writable_probe(exe_dir) {
+        return WindowsInstallKind::Msi;
+    }
+
+    WindowsInstallKind::Portable
+}
+
+#[cfg(target_os = "windows")]
+fn cleanup_windows_portable_old_exe() {
+    if let Ok(exe_path) = std::env::current_exe() {
+        let old_bak = exe_path.with_extension("exe.old");
+        if old_bak.exists() {
+            let _ = std::fs::remove_file(&old_bak);
+        }
+    }
+}
+
+#[tauri::command]
+fn get_auto_update_capability() -> serde_json::Value {
+    #[cfg(target_os = "windows")]
+    {
+        let kind = match detect_windows_install_kind() {
+            WindowsInstallKind::Nsis => "windows-nsis",
+            WindowsInstallKind::Msi => "windows-msi",
+            WindowsInstallKind::Portable => "windows-portable",
+        };
+        return serde_json::json!({
+            "supported": true,
+            "mode": "desktop",
+            "installKind": kind,
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let in_readonly_dmg = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().starts_with("/Volumes/"))
+            .unwrap_or(false);
+        return serde_json::json!({
+            "supported": !in_readonly_dmg,
+            "mode": if in_readonly_dmg { "browser" } else { "desktop" },
+            "installKind": if in_readonly_dmg { "macos-dmg-readonly" } else { "macos-app" },
+        });
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let is_appimage = std::env::var_os("APPIMAGE").is_some()
+            || matches!(
+                tauri::utils::platform::bundle_type(),
+                Some(tauri::utils::config::BundleType::AppImage)
+            );
+        let (supported, install_kind) = if is_appimage {
+            (true, "linux-appimage")
+        } else {
+            match tauri::utils::platform::bundle_type() {
+                Some(tauri::utils::config::BundleType::Deb) => (true, "linux-deb"),
+                Some(tauri::utils::config::BundleType::Rpm) => (true, "linux-rpm"),
+                _ => (false, "linux-package"),
+            }
+        };
+        return serde_json::json!({
+            "supported": supported,
+            "mode": if supported { "desktop" } else { "browser" },
+            "installKind": install_kind,
+        });
+    }
+    #[cfg(target_os = "android")]
+    {
+        return serde_json::json!({
+            "supported": true,
+            "mode": "android-apk",
+            "installKind": "android-apk",
+        });
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return serde_json::json!({
+            "supported": false,
+            "mode": "browser",
+            "installKind": "ios-ipa",
+        });
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "ios"
+    )))]
+    serde_json::json!({
+        "supported": false,
+        "mode": "browser",
+        "installKind": "unknown",
+    })
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn emit_desktop_update_event(
+    app: &tauri::AppHandle,
+    state: &str,
+    percent: u32,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    detail: &str,
+) {
+    let _ = app.emit(
+        "st-desktop-update",
+        serde_json::json!({
+            "state": state,
+            "percent": percent,
+            "downloadedBytes": downloaded_bytes,
+            "totalBytes": total_bytes,
+            "detail": detail,
+        }),
+    );
+}
+
+#[tauri::command]
+async fn perform_desktop_update(
+    app: tauri::AppHandle,
+    server_url: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (&app, &server_url);
+        return Err("Desktop updater is not available on mobile platforms".to_string());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let trimmed = server_url.trim().trim_end_matches('/').to_string();
+        if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+            return Err("Invalid Gateway server URL".to_string());
+        }
+        let endpoint: tauri::Url = format!("{trimmed}/downloads/api/updater/latest.json")
+            .parse()
+            .map_err(|err| format!("Invalid updater manifest URL: {err}"))?;
+
+        emit_desktop_update_event(
+            &app,
+            "checking",
+            2,
+            0,
+            0,
+            "Đang kiểm tra gói cập nhật có chữ ký số Ed25519...",
+        );
+
+        #[cfg(target_os = "windows")]
+        let win_kind = detect_windows_install_kind();
+
+        let mut builder = app
+            .updater_builder()
+            .endpoints(vec![endpoint])
+            .map_err(|err| format!("Không thể khởi tạo trình cập nhật: {err}"))?;
+
+        #[cfg(target_os = "windows")]
+        {
+            builder = match win_kind {
+                WindowsInstallKind::Portable => builder.target("windows-x86_64-portable"),
+                WindowsInstallKind::Msi => builder.target("windows-x86_64-msi"),
+                WindowsInstallKind::Nsis => builder,
+            };
+        }
+
+        let updater = builder
+            .build()
+            .map_err(|err| format!("Không thể cấu hình trình cập nhật: {err}"))?;
+
+        let Some(update) = updater
+            .check()
+            .await
+            .map_err(|err| format!("Không thể tải thông tin bản cập nhật: {err}"))?
+        else {
+            emit_desktop_update_event(
+                &app,
+                "up_to_date",
+                100,
+                0,
+                0,
+                "Ứng dụng đã ở phiên bản mới nhất.",
+            );
+            return Ok(serde_json::json!({
+                "updated": false,
+                "reason": "up_to_date",
+            }));
+        };
+
+        let target_version = update.version.clone();
+
+        #[cfg(target_os = "windows")]
+        if win_kind == WindowsInstallKind::Portable {
+            let mut downloaded: u64 = 0;
+            let mut last_pct: u32 = 0;
+            let app_dl = app.clone();
+            let app_fin = app.clone();
+
+            let verified_bytes = update
+                .download(
+                    move |chunk_len, content_len| {
+                        downloaded += chunk_len as u64;
+                        let total = content_len.unwrap_or(0);
+                        let pct = if total > 0 {
+                            ((downloaded.saturating_mul(95)) / total).clamp(3, 95) as u32
+                        } else {
+                            50
+                        };
+                        if pct != last_pct {
+                            last_pct = pct;
+                            emit_desktop_update_event(
+                                &app_dl,
+                                "downloading",
+                                pct,
+                                downloaded,
+                                total,
+                                "Đang tải bản Portable mới và xác thực chữ ký số...",
+                            );
+                        }
+                    },
+                    move || {
+                        emit_desktop_update_event(
+                            &app_fin,
+                            "verifying",
+                            97,
+                            0,
+                            0,
+                            "Đã xác thực chữ ký Ed25519 thành công. Đang thay thế tệp thực thi...",
+                        );
+                    },
+                )
+                .await
+                .map_err(|err| format!("Tải hoặc xác thực chữ ký bản Portable thất bại: {err}"))?;
+
+            if verified_bytes.len() < 1_000_000 || !verified_bytes.starts_with(b"MZ") {
+                return Err("Tệp Portable tải về không hợp lệ.".to_string());
+            }
+
+            let current_exe = std::env::current_exe()
+                .map_err(|err| format!("Không xác định được đường dẫn tệp Portable: {err}"))?;
+            let old_bak = current_exe.with_extension("exe.old");
+            let _ = std::fs::remove_file(&old_bak);
+
+            std::fs::rename(&current_exe, &old_bak).map_err(|err| {
+                format!("Không thể đổi tên tệp Portable đang chạy để nâng cấp tại chỗ: {err}")
+            })?;
+
+            if let Err(write_err) = std::fs::write(&current_exe, &verified_bytes) {
+                let _ = std::fs::rename(&old_bak, &current_exe);
+                return Err(format!("Không thể ghi tệp Portable mới: {write_err}"));
+            }
+
+            emit_desktop_update_event(
+                &app,
+                "restarting",
+                100,
+                verified_bytes.len() as u64,
+                verified_bytes.len() as u64,
+                "Cập nhật hoàn tất! Đang tự khởi động lại ứng dụng...",
+            );
+
+            let _ = std::process::Command::new(&current_exe).spawn();
+            let app_exit = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                app_exit.exit(0);
+            });
+
+            return Ok(serde_json::json!({
+                "updated": true,
+                "version": target_version,
+                "installKind": "windows-portable",
+            }));
+        }
+
+        let mut downloaded: u64 = 0;
+        let mut last_pct: u32 = 0;
+        let app_dl = app.clone();
+        let app_fin = app.clone();
+
+        update
+            .download_and_install(
+                move |chunk_len, content_len| {
+                    downloaded += chunk_len as u64;
+                    let total = content_len.unwrap_or(0);
+                    let pct = if total > 0 {
+                        ((downloaded.saturating_mul(94)) / total).clamp(3, 94) as u32
+                    } else {
+                        50
+                    };
+                    if pct != last_pct {
+                        last_pct = pct;
+                        emit_desktop_update_event(
+                            &app_dl,
+                            "downloading",
+                            pct,
+                            downloaded,
+                            total,
+                            "Đang tải gói cập nhật chính thức...",
+                        );
+                    }
+                },
+                move || {
+                    emit_desktop_update_event(
+                        &app_fin,
+                        "installing",
+                        97,
+                        0,
+                        0,
+                        "Đã xác thực chữ ký số. Đang tự động cài đặt bản nâng cấp...",
+                    );
+                },
+            )
+            .await
+            .map_err(|err| format!("Cài đặt tự động thất bại: {err}"))?;
+
+        emit_desktop_update_event(
+            &app,
+            "restarting",
+            100,
+            0,
+            0,
+            "Cập nhật hoàn tất! Đang tự khởi động lại ứng dụng...",
+        );
+
+        let app_restart = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            app_restart.restart();
+        });
+
+        Ok(serde_json::json!({
+            "updated": true,
+            "version": target_version,
+            "installKind": "desktop-installer",
+        }))
     }
 }
 
@@ -211,6 +614,27 @@ fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
                 }
                 return false;
             }
+            if url.path() == "/__app_auto_update" {
+                let forced = url.query().unwrap_or("").contains("force=1");
+                let suffix = if forced {
+                    "index.html?auto_update=1&force=1"
+                } else {
+                    "index.html?auto_update=1"
+                };
+                let local_origin = if cfg!(windows) || cfg!(target_os = "android") {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                };
+                if let Ok(target_url) = format!("{local_origin}/{suffix}").parse() {
+                    let wv = webview.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(25));
+                        let _ = wv.navigate(target_url);
+                    });
+                }
+                return false;
+            }
             if url.path() == "/__app_open_external" {
                 if let Some((_, raw_target)) = url.query_pairs().find(|(k, _)| k == "url") {
                     let target = raw_target.trim().to_string();
@@ -233,10 +657,17 @@ fn init_launcher_nav_plugin<R: Runtime>() -> TauriPlugin<R> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    cleanup_windows_portable_old_exe();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(init_launcher_nav_plugin())
         .setup(|app| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             let win_cfg = app
                 .config()
                 .app
@@ -264,7 +695,11 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_system_browser])
+        .invoke_handler(tauri::generate_handler![
+            open_system_browser,
+            get_auto_update_capability,
+            perform_desktop_update
+        ])
         .run(tauri::generate_context!())
         .expect("error while running SillyTavern client");
 }

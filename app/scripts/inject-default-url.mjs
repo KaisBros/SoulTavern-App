@@ -8,6 +8,27 @@ const appRoot = path.resolve(__dirname, '..');
 const projectRoot = path.resolve(appRoot, '..');
 
 const RELEASE_TAG_RE = /^v?(\d+\.\d+\.\d+)(?:[-_.]?[fF])?$/;
+const ANDROID_VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-_.]?([fF]))?$/;
+
+/**
+ * Computes a strictly monotonic Android `versionCode` (`1..=2_100_000_000`) from `X.Y.Z` or `X.Y.ZF`:
+ * - `1.1.0`  -> `10010000` (`> 1000009` from `v1.0.9F`, so Android treats `1.1.0+` as an upgrade)
+ * - `1.1.0F` -> `10010001` (same SemVer with trailing `F` hotfix still increments `versionCode`!)
+ * - `1.1.1`  -> `10010010`
+ */
+export function computeAndroidVersionCode(rawVersionOrTag = '') {
+    const match = String(rawVersionOrTag || '').trim().match(ANDROID_VERSION_RE);
+    if (!match) return null;
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    const patch = Number(match[3]);
+    if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) {
+        return null;
+    }
+    const isForcedF = Boolean(match[4]);
+    const rawCode = (major * 1_000_000 + minor * 1_000 + patch) * 10 + (isForcedF ? 1 : 0);
+    return Math.min(2_100_000_000, Math.max(1, Math.trunc(rawCode)));
+}
 
 export function syncReleaseTagVersion(appRootDir, rawReleaseTag = '') {
     const trimmed = String(rawReleaseTag || '').trim();
@@ -15,6 +36,7 @@ export function syncReleaseTagVersion(appRootDir, rawReleaseTag = '') {
     if (!match) return '';
 
     const numericVersion = match[1];
+    const nextAndroidVersionCode = computeAndroidVersionCode(trimmed);
     const pkgPath = path.join(appRootDir, 'package.json');
     if (fs.existsSync(pkgPath)) {
         const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -27,8 +49,22 @@ export function syncReleaseTagVersion(appRootDir, rawReleaseTag = '') {
     const tauriConfPath = path.join(appRootDir, 'src-tauri', 'tauri.conf.json');
     if (fs.existsSync(tauriConfPath)) {
         const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+        let changed = false;
         if (conf.version !== numericVersion) {
             conf.version = numericVersion;
+            changed = true;
+        }
+        if (nextAndroidVersionCode && conf.bundle && typeof conf.bundle === 'object') {
+            const curCode = conf.bundle?.android?.versionCode;
+            if (curCode !== nextAndroidVersionCode) {
+                conf.bundle.android = {
+                    ...(conf.bundle.android || {}),
+                    versionCode: nextAndroidVersionCode,
+                };
+                changed = true;
+            }
+        }
+        if (changed) {
             fs.writeFileSync(tauriConfPath, `${JSON.stringify(conf, null, 2)}\n`, 'utf8');
         }
     }
@@ -89,13 +125,28 @@ export function runSyncUrl() {
         }
     } catch {}
 
-    let clientVersion = syncedVersion || '1.0.8';
+    let clientVersion = syncedVersion || '1.1.0';
     try {
         if (fs.existsSync(pkgJsonPath)) {
             const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
             if (pkg?.version) clientVersion = String(pkg.version).trim();
         }
     } catch {}
+
+    const tauriConfFile = path.resolve(appRoot, 'src-tauri/tauri.conf.json');
+    if (fs.existsSync(tauriConfFile)) {
+        try {
+            const conf = JSON.parse(fs.readFileSync(tauriConfFile, 'utf8'));
+            const desiredCode = computeAndroidVersionCode(process.env.RELEASE_TAG || conf.version || clientVersion);
+            if (desiredCode && conf.bundle && typeof conf.bundle === 'object' && conf.bundle?.android?.versionCode !== desiredCode) {
+                conf.bundle.android = {
+                    ...(conf.bundle.android || {}),
+                    versionCode: desiredCode,
+                };
+                fs.writeFileSync(tauriConfFile, `${JSON.stringify(conf, null, 2)}\n`, 'utf8');
+            }
+        } catch {}
+    }
 
     let serverUrl = 'http://localhost:3000';
     let fallbackUrls = [];

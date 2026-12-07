@@ -24,7 +24,7 @@
         <span class="pulse-dot" id="statusDot"></span>
         <span id="statusTagText">CHECKING // SERVER</span>
       </div>
-      <span class="ver-badge" id="versionBadge">LOCKED // v1.0.10</span>
+      <span class="ver-badge" id="versionBadge">LOCKED // v1.1.0</span>
     </header>
 
     <div class="brand-block">
@@ -48,7 +48,7 @@
         <span id="updateBody">Đã có phiên bản ứng dụng mới!</span>
       </div>
       <button type="button" class="gear-btn update-btn" id="openUpdateBtn">
-        <span>Tải bản mới</span>
+        <span>Cập nhật ngay</span>
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
       </button>
     </section>
@@ -119,15 +119,35 @@
       <button type="button" class="btn-ghost full" id="offlineBrowserLoginBtn">Mở xác thực Discord trên trình duyệt</button>
     </section>
 
-    <!-- Forced Update Lock State (release tag ending with F, e.g. v1.0.7F) -->
+    <!-- Forced Update Lock State (release tag ending with F, e.g. v1.1.0F) -->
     <section class="state-pane force-update-pane" id="forceUpdatePane" hidden>
       <div class="force-update-badge">BẮT BUỘC CẬP NHẬT ỨNG DỤNG</div>
-      <div class="force-update-ver" id="forceUpdateVer">v1.0.10</div>
+      <div class="force-update-ver" id="forceUpdateVer">v1.1.0</div>
       <p class="force-update-desc" id="forceUpdateDesc">
         Phiên bản hiện tại đã cũ và không còn được hỗ trợ. Vui lòng cập nhật lên phiên bản mới nhất để tiếp tục sử dụng.
       </p>
-      <button type="button" class="btn-danger full" id="forceUpdateBtn">Mở trình duyệt tải bản mới nhất</button>
+      <button type="button" class="btn-danger full" id="forceUpdateBtn">Cập nhật tự động ngay</button>
+      <button type="button" class="btn-ghost full" id="forceUpdateBrowserBtn">Tải thủ công qua trình duyệt</button>
       <button type="button" class="btn-ghost full" id="recheckForceUpdateBtn">Kiểm tra lại sau khi cập nhật</button>
+    </section>
+
+    <!-- In-App Auto-Update Progress Pane (Desktop NSIS/MSI/Portable/macOS/AppImage + Android APK) -->
+    <section class="state-pane auto-update-pane" id="autoUpdatePane" hidden>
+      <div class="auto-update-badge" id="autoUpdateBadge">CẬP NHẬT TỰ ĐỘNG TRỰC TIẾP</div>
+      <div class="auto-update-ver" id="autoUpdateVer">v1.1.0</div>
+      <div class="upd-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="autoUpdateTrack">
+        <div class="upd-progress-fill" id="autoUpdateBarFill"></div>
+      </div>
+      <div class="upd-progress-meta">
+        <span id="autoUpdatePercentText">0%</span>
+        <span id="autoUpdateSizeText">Đang chuẩn bị...</span>
+      </div>
+      <p class="auto-update-desc" id="autoUpdateStatusText">
+        Đang kết nối máy chủ để tải và cài đặt bản cập nhật mới nhất...
+      </p>
+      <button type="button" class="btn-cyan full" id="autoUpdateRetryBtn" hidden>Thử cập nhật tự động lại</button>
+      <button type="button" class="btn-ghost full" id="autoUpdateBrowserBtn">Tải thủ công qua trình duyệt</button>
+      <button type="button" class="btn-ghost full" id="autoUpdateBackBtn">Quay lại ứng dụng</button>
     </section>
   </main>
 

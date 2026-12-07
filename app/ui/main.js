@@ -23,8 +23,9 @@ const OFFICIAL_SERVER_URLS = Object.freeze(
 const OFFICIAL_SERVER_SET = new Set(OFFICIAL_SERVER_URLS);
 
 const BRAND_NAME = String(window.__ST_BRAND_NAME__ || 'SillyTavern').trim() || 'SillyTavern';
-const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.0.10').trim() || '1.0.10';
+const CLIENT_VERSION = String(window.__ST_CLIENT_VERSION__ || '1.1.0').trim() || '1.1.0';
 const IS_MOBILE_DEVICE = /Android|iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
+const IS_IOS_DEVICE = /iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
 
 const ERROR_LABELS = {
     account_locked: 'Tài khoản Discord của bạn hiện đang bị khóa. Vui lòng xem thời hạn và lý do trên cửa sổ trình duyệt.',
@@ -266,7 +267,18 @@ const forceUpdatePane = document.getElementById('forceUpdatePane');
 const forceUpdateVer = document.getElementById('forceUpdateVer');
 const forceUpdateDesc = document.getElementById('forceUpdateDesc');
 const forceUpdateBtn = document.getElementById('forceUpdateBtn');
+const forceUpdateBrowserBtn = document.getElementById('forceUpdateBrowserBtn');
 const recheckForceUpdateBtn = document.getElementById('recheckForceUpdateBtn');
+const autoUpdatePane = document.getElementById('autoUpdatePane');
+const autoUpdateVer = document.getElementById('autoUpdateVer');
+const autoUpdateTrack = document.getElementById('autoUpdateTrack');
+const autoUpdateBarFill = document.getElementById('autoUpdateBarFill');
+const autoUpdatePercentText = document.getElementById('autoUpdatePercentText');
+const autoUpdateSizeText = document.getElementById('autoUpdateSizeText');
+const autoUpdateStatusText = document.getElementById('autoUpdateStatusText');
+const autoUpdateRetryBtn = document.getElementById('autoUpdateRetryBtn');
+const autoUpdateBrowserBtn = document.getElementById('autoUpdateBrowserBtn');
+const autoUpdateBackBtn = document.getElementById('autoUpdateBackBtn');
 
 let activeProbeController = null;
 let probeGeneration = 0;
@@ -276,7 +288,12 @@ let pollTimer = null;
 let activePollTick = null;
 let activeAuthUrl = '';
 let latestDownloadPageUrl = '';
+let latestKnownRemoteVersion = '';
+let latestReleaseAssets = null;
 let suppressAutoConnect = false;
+let bootRequestedAutoUpdate = false;
+let autoUpdateInFlight = false;
+let desktopUpdateUnlisten = null;
 let lastServerReachable = false;
 let forceUpdateRequired = false;
 
@@ -284,9 +301,13 @@ if (IS_MOBILE_DEVICE && discordAppLoginBtn) {
     discordAppLoginBtn.hidden = false;
     browserLoginBtn?.classList.add('btn-browser-alt');
 }
+if (IS_IOS_DEVICE) {
+    if (forceUpdateBtn) forceUpdateBtn.textContent = 'Mở Safari tải bản mới nhất';
+    if (forceUpdateBrowserBtn) forceUpdateBrowserBtn.hidden = true;
+}
 
 function showOnlyPane(targetPane) {
-    for (const pane of [autoConnectPane, readyPane, ticketPane, offlinePane, forceUpdatePane]) {
+    for (const pane of [autoConnectPane, readyPane, ticketPane, offlinePane, forceUpdatePane, autoUpdatePane]) {
         if (pane) pane.hidden = pane !== targetPane;
     }
 }
@@ -492,8 +513,11 @@ function activateForcedUpdateLock(serverUrl, latestVersion) {
     if (forceUpdateVer) {
         forceUpdateVer.textContent = `v${CLIENT_VERSION} -> ${latestVersion}`;
     }
+    latestKnownRemoteVersion = String(latestVersion || '').trim();
     if (forceUpdateDesc) {
-        forceUpdateDesc.textContent = `Phiên bản hiện tại (v${CLIENT_VERSION}) bắt buộc phải cập nhật lên ${latestVersion} để tiếp tục sử dụng ${BRAND_NAME}.`;
+        forceUpdateDesc.textContent = IS_IOS_DEVICE
+            ? `Phiên bản hiện tại (v${CLIENT_VERSION}) bắt buộc phải cập nhật lên ${latestVersion} để tiếp tục sử dụng ${BRAND_NAME}.`
+            : `Phiên bản hiện tại (v${CLIENT_VERSION}) bắt buộc phải cập nhật lên ${latestVersion}. Nhấn nút bên dưới để tự động tải và nâng cấp trực tiếp mà không cần gỡ cài đặt.`;
     }
     if (statusDot) statusDot.className = 'pulse-dot err';
     if (statusTagText) statusTagText.textContent = 'UPDATE // REQUIRED';
@@ -514,6 +538,10 @@ async function fetchReleaseSummaryBeforeEnter(serverUrl, timeoutMs = 2500) {
         if (!res.ok) return null;
         const catalog = await res.json();
         if (!catalog || !catalog.version) return null;
+        if (catalog.assets && typeof catalog.assets === 'object') {
+            latestReleaseAssets = catalog.assets;
+        }
+        latestKnownRemoteVersion = catalog.version;
         return {
             version: catalog.version,
             forceUpdate: Boolean(catalog.forceUpdate || isForcedVersion(catalog.version)),
@@ -537,7 +565,11 @@ async function checkAppUpdateInBackground(serverUrl) {
         });
         if (!res.ok) return;
         const catalog = await res.json();
+        if (catalog?.assets && typeof catalog.assets === 'object') {
+            latestReleaseAssets = catalog.assets;
+        }
         if (catalog?.version && isNewerVersion(catalog.version, CLIENT_VERSION)) {
+            latestKnownRemoteVersion = catalog.version;
             latestDownloadPageUrl = `${serverUrl}/downloads`;
             const forced = Boolean(catalog.forceUpdate || isForcedVersion(catalog.version));
             if (forced) {
@@ -643,6 +675,14 @@ async function checkServerAndRender({ headStartMs = PRIMARY_HEAD_START_MS } = {}
             (latestRel.forceUpdate || isForcedVersion(latestRel.version))
         ) {
             activateForcedUpdateLock(resolvedUrl, latestRel.version);
+            if (bootRequestedAutoUpdate && !IS_IOS_DEVICE) {
+                startSmartAutoUpdate({ fromRemoteSession: true });
+            }
+            return;
+        }
+
+        if (bootRequestedAutoUpdate) {
+            startSmartAutoUpdate({ fromRemoteSession: true });
             return;
         }
 
@@ -780,10 +820,194 @@ async function startBrowserTicketFlow({ preferDiscordApp = false } = {}) {
     pollTimer = setInterval(pollOnce, 1500);
 }
 
+function formatMbPair(downloadedBytes, totalBytes) {
+    const dl = Number(downloadedBytes || 0);
+    const tot = Number(totalBytes || 0);
+    if (dl <= 0 && tot <= 0) return '';
+    const dlMb = (dl / (1024 * 1024)).toFixed(1);
+    if (tot > 0) {
+        const totMb = (tot / (1024 * 1024)).toFixed(1);
+        return `${dlMb} / ${totMb} MB`;
+    }
+    return `${dlMb} MB`;
+}
+
+function updateAutoProgressUi({ percent = 0, downloadedBytes = 0, totalBytes = 0, detail = '', isError = false } = {}) {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    if (autoUpdateBarFill) {
+        autoUpdateBarFill.style.width = `${clamped}%`;
+    }
+    if (autoUpdateTrack) {
+        autoUpdateTrack.setAttribute('aria-valuenow', String(clamped));
+    }
+    if (autoUpdatePercentText) {
+        autoUpdatePercentText.textContent = `${clamped}%`;
+    }
+    const sizeLabel = formatMbPair(downloadedBytes, totalBytes);
+    if (autoUpdateSizeText) {
+        autoUpdateSizeText.textContent = sizeLabel || (isError ? 'Gián đoạn' : 'Đang xử lý...');
+    }
+    if (autoUpdateStatusText && detail) {
+        autoUpdateStatusText.textContent = detail;
+    }
+    if (autoUpdateRetryBtn) {
+        autoUpdateRetryBtn.hidden = !isError;
+    }
+}
+
+async function resolveUpdateCapability() {
+    if (IS_IOS_DEVICE) {
+        return { supported: false, mode: 'browser', installKind: 'ios-ipa' };
+    }
+    if (
+        typeof window !== 'undefined' &&
+        window.__STAndroidDownloader &&
+        typeof window.__STAndroidDownloader.startInAppApkUpdate === 'function'
+    ) {
+        return { supported: true, mode: 'android-apk', installKind: 'android-apk' };
+    }
+    const invoke = getTauriInvoke();
+    if (invoke) {
+        try {
+            const cap = await invoke('get_auto_update_capability');
+            if (cap && typeof cap === 'object') return cap;
+        } catch {}
+    }
+    return { supported: false, mode: 'browser', installKind: 'web' };
+}
+
+let autoUpdateCameFromRemote = false;
+
+window.addEventListener('st-apk-update', (ev) => {
+    const d = ev?.detail || {};
+    const isErr = d.state === 'error';
+    if (isErr || d.state === 'installer_launched') {
+        autoUpdateInFlight = false;
+    }
+    updateAutoProgressUi({
+        percent: isErr ? 0 : (d.percent ?? 0),
+        downloadedBytes: d.downloadedBytes ?? 0,
+        totalBytes: d.totalBytes ?? 0,
+        detail: d.detail || '',
+        isError: isErr,
+    });
+});
+
+async function startSmartAutoUpdate({ fromRemoteSession = false } = {}) {
+    const serverUrl = getActiveServerUrl();
+    const fallbackUrl = latestDownloadPageUrl || `${serverUrl}/downloads`;
+    const cap = await resolveUpdateCapability();
+    if (!cap?.supported) {
+        await openExternalBrowser(fallbackUrl);
+        return;
+    }
+
+    if (fromRemoteSession) {
+        autoUpdateCameFromRemote = true;
+    }
+    if (autoUpdateBackBtn) {
+        autoUpdateBackBtn.hidden = Boolean(forceUpdateRequired);
+    }
+    if (autoUpdateVer) {
+        autoUpdateVer.textContent = latestKnownRemoteVersion
+            ? `v${CLIENT_VERSION} -> ${latestKnownRemoteVersion}`
+            : `v${CLIENT_VERSION}`;
+    }
+    showAlert('', '');
+    showOnlyPane(autoUpdatePane);
+
+    if (autoUpdateInFlight) {
+        return;
+    }
+    autoUpdateInFlight = true;
+    updateAutoProgressUi({
+        percent: 2,
+        detail: 'Đang kết nối máy chủ để tải bản cập nhật chính thức...',
+        isError: false,
+    });
+
+    if (cap.mode === 'android-apk') {
+        try {
+            if (!latestReleaseAssets) {
+                await fetchReleaseSummaryBeforeEnter(serverUrl, 5000);
+            }
+            const arm64Path = latestReleaseAssets?.androidArm64?.url || '';
+            const armv7Path = latestReleaseAssets?.androidArmv7?.url || '';
+            const arm64Full = arm64Path ? new URL(arm64Path, serverUrl).href : '';
+            const armv7Full = armv7Path ? new URL(armv7Path, serverUrl).href : '';
+            if (!arm64Full && !armv7Full) {
+                autoUpdateInFlight = false;
+                updateAutoProgressUi({
+                    percent: 0,
+                    detail: 'Chưa tìm thấy tệp APK mới trên máy chủ. Bạn có thể mở trang tải trên trình duyệt.',
+                    isError: true,
+                });
+                return;
+            }
+            if (autoUpdateVer && latestKnownRemoteVersion) {
+                autoUpdateVer.textContent = `v${CLIENT_VERSION} -> ${latestKnownRemoteVersion}`;
+            }
+            const ok = window.__STAndroidDownloader.startInAppApkUpdate(arm64Full, armv7Full);
+            if (!ok) {
+                autoUpdateInFlight = false;
+                await openExternalBrowser(fallbackUrl);
+            }
+        } catch {
+            autoUpdateInFlight = false;
+            updateAutoProgressUi({
+                percent: 0,
+                detail: 'Không thể khởi tạo tải APK tự động. Vui lòng thử lại hoặc tải qua trình duyệt.',
+                isError: true,
+            });
+        }
+        return;
+    }
+
+    // Desktop auto-updater (Windows NSIS / MSI / Portable Ed25519, macOS .app, Linux AppImage)
+    const invoke = getTauriInvoke();
+    if (!invoke) {
+        autoUpdateInFlight = false;
+        await openExternalBrowser(fallbackUrl);
+        return;
+    }
+
+    try {
+        if (!desktopUpdateUnlisten && window.__TAURI__?.event?.listen) {
+            desktopUpdateUnlisten = await window.__TAURI__.event.listen('st-desktop-update', (event) => {
+                const p = event?.payload || {};
+                updateAutoProgressUi({
+                    percent: p.percent ?? 0,
+                    downloadedBytes: p.downloadedBytes ?? 0,
+                    totalBytes: p.totalBytes ?? 0,
+                    detail: p.detail || '',
+                    isError: false,
+                });
+            });
+        }
+        const result = await invoke('perform_desktop_update', { serverUrl });
+        autoUpdateInFlight = false;
+        if (result && result.updated === false && result.reason === 'up_to_date') {
+            updateAutoProgressUi({
+                percent: 100,
+                detail: 'Ứng dụng của bạn đã ở phiên bản mới nhất!',
+                isError: false,
+            });
+            if (autoUpdateBackBtn) autoUpdateBackBtn.hidden = false;
+        }
+    } catch (err) {
+        autoUpdateInFlight = false;
+        const msg = typeof err === 'string' ? err : (err?.message || 'Không thể cài đặt tự động.');
+        updateAutoProgressUi({
+            percent: 0,
+            detail: `${msg} Bạn có thể thử lại hoặc nhấn Tải thủ công qua trình duyệt.`,
+            isError: true,
+        });
+    }
+}
+
 // Event Listeners
 openUpdateBtn?.addEventListener('click', () => {
-    const target = latestDownloadPageUrl || `${getActiveServerUrl()}/downloads`;
-    openExternalBrowser(target);
+    startSmartAutoUpdate({ fromRemoteSession: false });
 });
 
 cancelAutoBtn?.addEventListener('click', () => {
@@ -834,8 +1058,34 @@ retryConnectBtn?.addEventListener('click', () => {
 });
 
 forceUpdateBtn?.addEventListener('click', () => {
+    startSmartAutoUpdate({ fromRemoteSession: bootRequestedAutoUpdate });
+});
+
+forceUpdateBrowserBtn?.addEventListener('click', () => {
     const target = latestDownloadPageUrl || `${getActiveServerUrl()}/downloads`;
     openExternalBrowser(target);
+});
+
+autoUpdateRetryBtn?.addEventListener('click', () => {
+    startSmartAutoUpdate({ fromRemoteSession: autoUpdateCameFromRemote });
+});
+
+autoUpdateBrowserBtn?.addEventListener('click', () => {
+    const target = latestDownloadPageUrl || `${getActiveServerUrl()}/downloads`;
+    openExternalBrowser(target);
+});
+
+autoUpdateBackBtn?.addEventListener('click', () => {
+    if (forceUpdateRequired) {
+        showOnlyPane(forceUpdatePane);
+        return;
+    }
+    const serverUrl = getActiveServerUrl();
+    if (autoUpdateCameFromRemote && lastServerReachable) {
+        enterOfficialServer(serverUrl);
+        return;
+    }
+    showOnlyPane(lastServerReachable ? readyPane : offlinePane);
 });
 
 recheckForceUpdateBtn?.addEventListener('click', () => {
@@ -854,6 +1104,14 @@ if (bootParams.get('logged_out') === '1') {
 }
 if (bootParams.get('reconnect') === '1' || bootParams.get('settings') === '1') {
     suppressAutoConnect = true;
+}
+if (bootParams.get('auto_update') === '1') {
+    suppressAutoConnect = true;
+    bootRequestedAutoUpdate = true;
+    autoUpdateCameFromRemote = true;
+    if (bootParams.get('force') === '1') {
+        forceUpdateRequired = true;
+    }
 }
 
 window.addEventListener('pagehide', () => {
